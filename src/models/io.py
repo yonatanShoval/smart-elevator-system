@@ -1,0 +1,124 @@
+"""Reading and writing contract files. PC only (not for MicroPython)."""
+
+import csv
+import json
+import math
+import warnings
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import best_match
+
+from src.models.config import ConfigError, SimulationConfig
+from src.models.messages import Request
+
+SCHEMA_PATH = Path(__file__).parents[2] / "config" / "elevator-contract.schema.json"
+TIME_DECIMALS = 2
+
+_SCHEMA = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+_CONFIG_VALIDATOR = Draft202012Validator(_SCHEMA)
+_REQUEST_VALIDATOR = Draft202012Validator(
+    {"$ref": "#/$defs/RequestsCsvRow", "$defs": _SCHEMA["$defs"]}
+)
+
+
+def load_config(path):
+    """Load a configuration, checking the schema and then the contract rules."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ConfigError("{}: not valid JSON: {}".format(path, error)) from error
+    error = best_match(_CONFIG_VALIDATOR.iter_errors(data))
+    if error is not None:
+        raise ConfigError("{}: {}: {}".format(path, error.json_path, error.message))
+    return SimulationConfig.from_json(data)
+
+
+def request_order(request):
+    """Row order of requests.csv: by time, then by request_id as a string.
+
+    String order means "R10" comes before "R2" when the times are equal.
+    """
+    return (request.time_s, request.request_id)
+
+
+def _check_requests(requests):
+    """Raise ValueError if any request is invalid. Does not check the order."""
+    seen_ids = set()
+    for r in requests:
+        error = best_match(_REQUEST_VALIDATOR.iter_errors(r.to_dict()))
+        if error is not None:
+            raise ValueError("request {}: {}".format(r.request_id, error.message))
+        if not math.isfinite(r.time_s):
+            raise ValueError("request {}: time_s is not finite".format(r.request_id))
+        if r.src == r.dst:
+            raise ValueError("request {}: src equals dst".format(r.request_id))
+        if r.request_id in seen_ids:
+            raise ValueError("duplicate request_id: {}".format(r.request_id))
+        seen_ids.add(r.request_id)
+
+
+def _check_order(path, requests):
+    """Raise ValueError if times decrease; only warn about ties in another order.
+
+    Other groups may order equal times differently, for example by the number
+    in the id. Such a file is usable, so its order is kept.
+    """
+    for previous, r in zip(requests, requests[1:]):
+        if r.time_s < previous.time_s:
+            raise ValueError(
+                "{}: not sorted by time_s: {} appears after {}".format(
+                    path, r.request_id, previous.request_id
+                )
+            )
+        if request_order(r) < request_order(previous):
+            warnings.warn(
+                "{}: equal times not ordered by request_id: {} appears after {}; "
+                "keeping the file order".format(path, r.request_id, previous.request_id),
+                stacklevel=3,
+            )
+
+
+def read_requests_csv(path):
+    """Read requests.csv, keeping the row order of the file.
+
+    Raises ValueError if the file is invalid or not sorted by time. Equal times
+    that are not ordered by request_id only cause a warning.
+    """
+    requests = []
+    with open(path, encoding="utf-8", newline="") as file:
+        reader = csv.reader(file)
+        header = next(reader, None)
+        if header != list(Request.FIELDS):
+            raise ValueError("{}: wrong header: {}".format(path, header))
+        for row in reader:
+            try:
+                request_id, time_s, src, dst = row
+                requests.append(Request(request_id, float(time_s), int(src), int(dst)))
+            except ValueError as error:
+                raise ValueError(
+                    "{}, line {}: {}".format(path, reader.line_num, error)
+                ) from error
+    _check_requests(requests)
+    _check_order(path, requests)
+    return requests
+
+
+def write_requests_csv(path, requests):
+    """Write requests.csv, sorted, with times rounded to TIME_DECIMALS.
+
+    Times are rounded before sorting: two different times may become equal,
+    and then request_id decides the order.
+    """
+    rows = [
+        Request(r.request_id, round(r.time_s, TIME_DECIMALS), r.src, r.dst)
+        for r in requests
+    ]
+    rows.sort(key=request_order)
+    _check_requests(rows)
+    with open(path, "w", encoding="utf-8", newline="") as file:
+        writer = csv.writer(file, lineterminator="\n")
+        writer.writerow(Request.FIELDS)
+        for r in rows:
+            time_text = "{:.{}f}".format(r.time_s, TIME_DECIMALS)
+            writer.writerow([r.request_id, time_text, r.src, r.dst])
