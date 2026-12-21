@@ -306,8 +306,30 @@ The contract has no message-type field, so messages are recognized by their keys
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `generate(duration_s, arrivals_per_minute)` | float, float | list of `Request` | Poisson arrivals over the duration; origin and destination drawn so that every request has at least one eligible elevator. If `lobby_floor` is set, trips favor the lobby according to `building_type` |
+| `generate(duration_s, arrivals_per_minute, profile="normal")` | float, float, str | list of `Request` | Poisson arrivals over the duration; origin and destination drawn so that every request has at least one eligible elevator. If `lobby_floor` is set, trips favor the lobby according to `profile` |
 | `save(path, requests)` | str, list of `Request` | None | Writes `requests.csv`, sorted by time then id |
+
+The profile selects the trip mix for the entire run. It does not affect the arrival rate.
+
+| `profile` | Building type | From lobby | To lobby | Between floors |
+|---|---|---|---|---|
+| `normal` (default) | `office` | 45% | 35% | 20% |
+| `normal` | `residential` | 45% | 45% | 10% |
+| `normal` | `hotel` | 40% | 40% | 20% |
+| `normal` | `hospital` | 30% | 30% | 40% |
+| `normal` | `mixed` or absent | 40% | 40% | 20% |
+| `up_peak` | any | 85% | 5% | 10% |
+| `down_peak` | any | 5% | 85% | 10% |
+
+The percentages are modelling assumptions, not measured data.
+
+Special cases:
+
+| Situation | Behaviour |
+|---|---|
+| No `lobby_floor`, profile `normal` | All eligible floor pairs are equally likely |
+| No `lobby_floor`, peak profile | `ValueError`, because a peak is defined relative to the lobby |
+| A trip kind has no eligible floor pair | It is skipped, and the other kinds keep their relative weights |
 
 ---
 
