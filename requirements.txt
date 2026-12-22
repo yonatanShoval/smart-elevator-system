@@ -1,4 +1,6 @@
 jsonschema>=4.26
 pytest>=9.2
+# Coverage report only (docs/testing_strategy.md); the tests run without it.
+pytest-cov>=7.1
 # GUI only (python -m src.gui); everything else runs without it.
 pygame-ce>=2.5.8

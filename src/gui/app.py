@@ -7,6 +7,11 @@ the animation is smooth at any speed and identical on every replay.
 
 All buildings share one zoom and one scroll, so in race mode they zoom and
 scroll together.
+
+Stepping (paused) moves one simulator event per press, also between events at
+one instant (view_model.py: the cursor (t, step)). Each view keeps its own step;
+a press advances every view whose next event is the earliest one. Playing shows
+the state after every event at t.
 """
 
 import os
@@ -68,6 +73,7 @@ class App:
         self.sprites = SpriteBank()
         self.speed_index = C.SPEEDS.index(speed) if speed in C.SPEEDS else C.SPEEDS.index(C.DEFAULT_SPEED)
         self.t = 0.0
+        self.steps = [None] * len(views)  # per view: the event shown at t, None = after all
         self.paused = False
         self.show_lines = False
         self.follow = False
@@ -125,8 +131,8 @@ class App:
         self.screen.fill(C.BACKGROUND)
         frames = []
         max_scroll = max_scroll_x = 0.0
-        for view, (_, area) in zip(self.views, self.areas()):
-            frame = view.frame(self.t)
+        for view, step, (_, area) in zip(self.views, self.steps, self.areas()):
+            frame = view.frame(self.t, step)
             frames.append(frame)
             renderer = view.renderer(self.sprites, self.text)
             layout = renderer.set_area(area.size, self.scroll, self.zoom, self.scroll_x)
@@ -160,6 +166,7 @@ class App:
     def screenshot(self, path, t):
         """Render the state at simulated time t and save it as an image."""
         self.t = min(max(0.0, t), self.end_time)
+        self.steps = [None] * len(self.views)
         self.render()
         pygame.image.save(self.screen, str(path))
 
@@ -205,17 +212,25 @@ class App:
         if action == "play":
             self.paused = not self.paused
         elif action == "step" and self.paused:
-            nxt = [v.model.next_event_after(self.t) for v in self.views]
-            nxt = [x for x in nxt if x is not None]
-            if nxt:
-                self.t = min(min(nxt), self.end_time)
+            self.step_event()
         elif action == "faster":
             self.speed_index = min(len(C.SPEEDS) - 1, self.speed_index + 1)
         elif action == "slower":
             self.speed_index = max(0, self.speed_index - 1)
         elif action == "restart":
             self.t = 0.0
+            self.steps = [None] * len(self.views)
             self.paused = False
+
+    def step_event(self):
+        """One event forward: every view whose next event is the earliest one moves to it."""
+        nxt = [v.model.next_step(self.t, s) for v, s in zip(self.views, self.steps)]
+        times = [c[0] for c in nxt if c is not None]
+        if not times:
+            return
+        t = min(times)
+        self.t = t
+        self.steps = [c[1] if c is not None and c[0] == t else None for c in nxt]
 
     KEYS = {
         pygame.K_SPACE: "play", pygame.K_RIGHT: "step", pygame.K_PLUS: "faster",
@@ -260,6 +275,7 @@ class App:
     def advance(self, steps):
         if not self.paused:
             self.t = min(self.end_time, self.t + steps * C.FIXED_STEP_S * self.speed)
+            self.steps = [None] * len(self.views)
 
     def run(self, max_frames=None):
         """The main loop. Returns the average FPS (also printed)."""

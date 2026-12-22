@@ -49,10 +49,14 @@ def small_view(request, config):
 
 
 def assert_matches_simulator(view):
-    """At every event: display floor == snapshot floor, persons == snapshot persons."""
+    """At every event: display floor == snapshot floor, persons == snapshot persons.
+
+    Each event is compared at its own step, so two events at one instant are
+    compared separately.
+    """
     model = view.model
-    for t, kind, _, snapshot in view.recorder.events:
-        frame = model.frame(t)
+    for j, (t, kind, _, snapshot) in enumerate(view.recorder.events):
+        frame = model.frame(t, j)
         for elevator_id, (floor, persons) in snapshot.items():
             e = frame.elevators[elevator_id]
             assert e.display_floor == floor, (t, kind, elevator_id)
@@ -79,6 +83,67 @@ def test_pure_modules_do_not_import_pygame():
 
 def test_view_model_matches_simulator_events(small_view):
     assert_matches_simulator(small_view)
+
+
+# ---- regression (Task 9): several events at one instant ----
+
+def doors_open_instant_view():
+    """(view, t): E1 opens its doors for R1 at t, and R2 arrives at that very instant.
+
+    One elevator, idle at floor 0: R1 at t=0 opens the doors at t = door_open_s,
+    and R2 is called from floor 0 exactly then. The simulator handles R2's
+    arrival first (nobody inside yet), then the doors open (both board).
+    """
+    from tests.test_parking import one_elevator_config
+    config = one_elevator_config()
+    spec = config.building.elevators[0]
+    t = spec.door_open_s
+    requests = [Request("R1", 0.0, spec.initial_floor, 5), Request("R2", t, spec.initial_floor, 3)]
+    return run_live(config, requests, "etd"), t
+
+
+def test_car_count_follows_the_simulator_at_each_event_of_one_instant():
+    # Bug found in step 8.6: the car count was a function of t only, so at the
+    # REQUEST_ARRIVAL event it already showed the passengers of the DOORS_OPENED
+    # event at the same instant, one event ahead of the simulator.
+    view, t = doors_open_instant_view()
+    at_t = [(j, e) for j, e in enumerate(view.recorder.events) if e[0] == t]
+    assert [e[1] for _, e in at_t] == ["REQUEST_ARRIVAL", "DOORS_OPENED"]
+    assert [e[3]["E1"][1] for _, e in at_t] == [0, 2]  # the simulator's persons
+    model = view.model
+    assert [model.frame(t, j).elevators["E1"].persons for j, _ in at_t] == [0, 2]
+    assert len(model.frame(t, at_t[0][0]).waiting[0]) == 2  # both still on the landing
+    opened = model.frame(t, at_t[1][0])                     # doors open: the first walks in,
+    assert len(opened.waiting[0]) == 1 and len(opened.walkers) == 1  # the second waits its turn
+    assert model.frame(t).elevators["E1"].persons == 2      # playing: after every event at t
+    assert model.next_step(t, at_t[0][0]) == (t, at_t[1][0])
+    assert_matches_simulator(view)
+
+
+def test_without_watched_rows_an_instant_shows_its_last_event():
+    from src.gui.view import SimulationView
+    from src.simulator.simulator import Simulator
+    from src.algorithm.etd import ETDAllocator
+    from tests.test_parking import one_elevator_config
+    config = one_elevator_config()
+    spec = config.building.elevators[0]
+    view = SimulationView(config.building, "etd")
+    simulator = Simulator(config, [Request("R1", 0.0, 0, 5), Request("R2", spec.door_open_s, 0, 3)],
+                          ETDAllocator(config))
+    simulator.add_listener(view)
+    view.finish(simulator.run(), simulator.reissued)
+    assert view.model.frame(spec.door_open_s).elevators["E1"].persons == 2
+
+
+def test_empty_request_list_shows_an_idle_building(config):
+    view = run_live(config, [], "etd")
+    model = view.model
+    frame = model.frame(0.0)
+    assert model.end_time == 0.0 and frame.finished
+    assert frame.passengers == frame.delivered == 0 and frame.mean_wait is None
+    assert not frame.waiting and not frame.walkers and not frame.keypads
+    assert model.next_step(0.0) is None
+    assert model.final_metrics()["passengers"] == 0
 
 
 def test_every_passenger_is_delivered_at_the_end(small_view):

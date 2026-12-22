@@ -665,12 +665,14 @@ Every frame is a pure function of the simulated time `t`, so the animation is th
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `__init__(building, algorithm="replay")` | `Building`, str | – | One building on screen; its name and color come from the algorithm |
-| `on_event(event, snapshot)` | `Event`, list of `ElevatorState` | None | Hands the event to its `TraceRecorder` |
+| `watch_rows(rows)` | the simulator's list of `OutputRow` | None | Its length is read after every event, so each row is tied to the event that wrote it |
+| `on_event(event, snapshot)` | `Event`, list of `ElevatorState` | None | Hands the event to its `TraceRecorder`; notes the rows written so far |
 | `finish(rows, reissued)` | list of `OutputRow`, dict | None | After `Simulator.run`: builds the `ViewModel` from the recording |
 | `replay(rows)` | list of `OutputRow` | int | Builds the `ViewModel` from `output.csv` rows alone; returns the timing conflicts |
-| `frame(t)` | float | `Frame` | What to draw at `t` |
+| `frame(t, step=None)` | float, int or None | `Frame` | What to draw at the cursor `(t, step)` (§8.3) |
 
-`run_live(config, requests, algorithm)` runs a `Simulator` with a `SimulationView` as its listener and returns the finished view.
+`run_live(config, requests, algorithm)` runs a `Simulator` with a `SimulationView` as its listener
+(and `watch_rows(simulator.rows)`) and returns the finished view.
 
 ### 8.2 `MotionTrace`, `TraceRecorder(SimulationListener)`, `build_replay_traces`
 
@@ -710,10 +712,17 @@ it is clamped, counted, printed, and shown in the top bar. A row for an unknown 
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `__init__(building, traces, rows, reissued, event_times)` | – | – | `reissued=None` when links are unknown (an `output.csv` file) |
-| `frame(t)` | float | `Frame` | Elevators, waiting and walking passengers, keypads, delivered and mean times so far |
+| `__init__(building, traces, rows, reissued, events)` | – | – | `reissued=None` when links are unknown (an `output.csv` file); `events`: live only, `(time_s, rows written so far)` after every simulator event, `None` in replay |
+| `frame(t, step=None)` | float, int or None | `Frame` | Elevators, waiting and walking passengers, keypads, delivered and mean times so far, at the cursor `(t, step)` |
 | `final_metrics()` | – | dict | `Metrics.compute(rows, reissued)` |
-| `next_event_after(t)` | float | float or None | For stepping one event when paused |
+| `next_step(t, step=None)` | float, int or None | `(t, step)` or None | The cursor one event later, for stepping when paused |
+
+The cursor `(t, step)`: several simulator events can happen at one instant (a request that arrives
+exactly when doors open), each leaving its own state. `step=None` is the state after every event at `t`
+(playing); `step=j` is the state after event `j` only (stepping, one event per press; in race mode,
+every view whose next event is the earliest one moves). Each row belongs to the event that wrote it,
+and the row-based details below count rows with `(time, event) ≤ cursor`. Replay has no events:
+each distinct time of a row or a trace segment is one step.
 
 Every visible detail maps to the model:
 
@@ -722,10 +731,10 @@ Every visible detail maps to the model:
 | Car position, pulley angle, counterweight | `MotionTrace.position`; pulley angle = position × `PULLEY_RAD_PER_FLOOR`; counterweight fraction = 1 − car fraction |
 | Floor display | `display_floor(t)` and direction |
 | Car and landing doors | `openness(t)`; landing doors are drawn only on floors the elevator serves (`landing_doors`) |
-| Persons in the car | Rows with `PICKUP ≤ t < DROPOFF`; equals the snapshot's `persons` at every event (tested) |
+| Persons in the car | Rows with `PICKUP ≤ cursor < DROPOFF`; equals the snapshot's `persons` at every event, also between events at one instant (tested) |
 | Keypad screen | The latest `ASSIGN` at that floor, for `KEYPAD_SHOW_S` |
 | Walking in and out | Inside the stop's real boarding window (doors open to start of closing), split equally between passengers leaving (first) and boarding |
-| Delivered | `DROPOFF` rows with time ≤ `t` |
+| Delivered | `DROPOFF` rows ≤ cursor |
 
 Named thresholds (`constants.py`): bubble amber from `WAIT_AMBER_S` = 30 s, red from `WAIT_RED_S` = 60 s;
 simplified drawing below `LOD_FLOOR_PX` = 40 px per floor (no mirror, handrail or highlight stripes;

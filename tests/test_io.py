@@ -112,6 +112,11 @@ def test_times_that_become_equal_after_rounding(csv_path):
     assert [r.request_id for r in read_requests_csv(csv_path)] == ["R1", "R2"]
 
 
+def test_header_only_file_is_an_empty_request_list(csv_path):
+    csv_path.write_text(HEADER, encoding="utf-8")
+    assert read_requests_csv(csv_path) == []
+
+
 @pytest.mark.parametrize("content, message", [
     ("", "wrong header"),
     ("id,time_s,src,dst\n", "wrong header"),

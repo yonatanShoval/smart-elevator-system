@@ -393,6 +393,26 @@ def test_equal_times_share_one_stop():
     assert events_of(rows, "R1")["DROPOFF"] == events_of(rows, "R2")["DROPOFF"]
 
 
+def test_request_at_the_instant_the_doors_opened_boards_at_once():
+    # Equal times, the other order: the doors opened first (a re-request can come
+    # at such an instant). The passenger boards at once and the doors close later.
+    import random
+    from src.algorithm.routing import BestInsertionRouting
+    from src.models.messages import ElevatorState
+    spec = one_elevator_config().building.elevators[0]
+    elevator, rng, routing = ElevatorSim(spec), random.Random(1), BestInsertionRouting()
+    elevator.after_report(ElevatorState("E1", 0.0, 0, [], persons=0), 0.0)
+    elevator.plan.advance(0.0)
+    elevator.assign(Request("R1", 0.0, 0, 5), routing, 0.0, rng)
+    t = elevator.arrive(0.0).time_s
+    closed, _ = elevator.open_doors(t, rng)
+    elevator.plan.advance(t)
+    events, rows = elevator.assign(Request("R2", t, 0, 3), routing, t, rng)
+    assert [(r.request_id, r.time_s, r.event) for r in rows] == [("R2", t, "PICKUP")]
+    assert len(elevator.onboard) == 2
+    assert [e.kind for e in events] == ["DOORS_CLOSED"] and events[0].time_s > closed.time_s
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("requests_path, config_path", runs(), ids=[short(r) for r, _ in runs()])
 def test_external_files_run_end_to_end(requests_path, config_path, tmp_path):

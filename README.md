@@ -9,7 +9,11 @@ Tested with Python 3.14 on Windows. From the project folder:
 python -m pip install -r requirements.txt
 ```
 
-## Run the tests
+## Testing
+
+The testing strategy (test levels, edge cases mapped to tests, regression tests,
+the ESP32 hardware-in-the-loop plan, and what is not tested) is in
+[docs/testing_strategy.md](docs/testing_strategy.md).
 
 Fast tests only (tests that run a full simulation are marked `slow` and skipped):
 
@@ -24,6 +28,13 @@ python -m pytest tests -q --runslow
 ```
 
 To see the 10 slowest tests, add `--durations=10`.
+
+Code coverage (report only, no failing threshold; the tests also run without `pytest-cov`).
+Measured on 2026-12-22: 402 tests, 97% of statements in `src/` (3078 of 3162).
+
+```powershell
+python -m pytest tests -q --runslow --cov=src --cov-report=term-missing
+```
 
 ## Generate requests
 
@@ -162,7 +173,7 @@ Starting speed: x1 with `--demo`, x4 otherwise (`--speed` overrides).
 | Key | Action |
 |---|---|
 | Space | Pause / resume |
-| Right | One event forward (when paused) |
+| Right | One simulator event forward (when paused), also between events at one instant |
 | `+` / `-` | Speed x0.1, x0.25, x0.5, x1, x2, x4, x8, x16 |
 | R | Restart |
 | L | Dashed line from each waiting passenger to its assigned elevator |

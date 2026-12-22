@@ -96,6 +96,32 @@ def test_keys_change_speed_pause_step_and_restart():
     assert press(pygame.K_ESCAPE) is False
 
 
+def test_step_shows_each_event_of_one_instant_with_the_simulators_count():
+    # Regression (Task 9): stepping used to jump from instant to instant, so the
+    # car count at an instant with two events was one event ahead of the simulator.
+    from tests.test_gui_model import doors_open_instant_view
+    view, _ = doors_open_instant_view()
+    app = make_app([view], "single")
+    app.press("play")  # pause
+    expected = [snapshot["E1"][1] for t, _, _, snapshot in view.recorder.events if t > 0.0]
+    seen = []
+    for _ in expected:
+        app.press("step")
+        app.render()
+        seen.append(app._frames[0].elevators["E1"].persons)
+    assert seen == expected
+
+
+def test_empty_request_list_renders(tmp_path):
+    config = load_config(CONFIG)
+    app = make_app([run_live(config, [], name) for name in ("etd", "scan", "fcfs")])
+    app.screenshot(tmp_path / "empty.png", 0.0)
+    assert (tmp_path / "empty.png").stat().st_size > 0
+    app.press("play")
+    app.press("step")
+    assert app.t == 0.0
+
+
 def test_missing_sprites_fall_back_to_vector_people(tmp_path):
     pygame.display.init()
     pygame.display.set_mode((50, 50))

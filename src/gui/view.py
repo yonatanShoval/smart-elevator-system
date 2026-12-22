@@ -1,7 +1,8 @@
 """SimulationView (low_level_design.md 8.1): the GUI's observer of a simulation.
 
 Live:   the view is added to a Simulator as a SimulationListener. on_event hands
-        every event and snapshot to its TraceRecorder; after run, finish(rows,
+        every event and snapshot to its TraceRecorder and notes how many rows the
+        simulator has written so far (watch_rows); after run, finish(rows,
         reissued) builds the ViewModel. The GUI then plays the recording on its
         own clock (record, then replay). The simulator does not know pygame.
 Replay: replay(rows) builds the same ViewModel from output.csv rows alone.
@@ -9,6 +10,8 @@ Replay: replay(rows) builds the same ViewModel from output.csv rows alone.
 This module does not import pygame; the renderer is created on first draw, so
 tests and the simulator can use the view without pygame installed.
 """
+
+import bisect
 
 from src.algorithm.baselines import FCFSAllocator, ScanAllocator
 from src.algorithm.etd import ETDAllocator
@@ -33,16 +36,34 @@ class SimulationView(SimulationListener):
         self.conflicts = 0
         self.links_known = False
         self._renderer = None
+        self._rows = None
+        self._written = []
 
     # ---- SimulationListener ----
 
+    def watch_rows(self, rows):
+        """The simulator's row list (it only grows). Its length is read after every event,
+        so each row is tied to the event that wrote it, and the GUI can step through
+        several events at one instant."""
+        self._rows = rows
+
     def on_event(self, event, snapshot):
         self.recorder.on_event(event, snapshot)
+        self._written.append(len(self._rows) if self._rows is not None else None)
 
     def finish(self, rows, reissued):
-        """After Simulator.run: build the view model from the recording and the rows."""
+        """After Simulator.run: build the view model from the recording and the rows.
+
+        Without watch_rows, the rows of an instant appear after its last event.
+        """
         traces = self.recorder.finish()
-        self.model = ViewModel(self.building, traces, rows, reissued, self.recorder.event_times())
+        times = [e[0] for e in self.recorder.events]
+        written = self._written
+        if any(w is None for w in written):
+            # Unknown: every row at time t counts as written by the last event at t.
+            row_times = [r.time_s for r in rows]  # chronological, as Simulator.run returns them
+            written = [bisect.bisect_right(row_times, t) for t in times]
+        self.model = ViewModel(self.building, traces, rows, reissued, list(zip(times, written)))
         self.links_known = True
 
     def replay(self, rows):
@@ -54,8 +75,8 @@ class SimulationView(SimulationListener):
 
     # ---- drawing ----
 
-    def frame(self, t):
-        return self.model.frame(t)
+    def frame(self, t, step=None):
+        return self.model.frame(t, step)
 
     def renderer(self, sprites, text):
         if self._renderer is None:
@@ -73,6 +94,7 @@ def run_live(config, requests, algorithm, parking=False):
     view = SimulationView(config.building, algorithm)
     simulator = Simulator(config, requests, ALLOCATORS[algorithm](config), parking)
     simulator.add_listener(view)
+    view.watch_rows(simulator.rows)
     rows = simulator.run()
     view.finish(rows, simulator.reissued)
     return view

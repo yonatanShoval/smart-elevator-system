@@ -106,6 +106,17 @@ def test_zero_seeds_are_rejected(capsys):
     assert "--seeds must be at least 1" in capsys.readouterr().err
 
 
+@pytest.mark.slow
+def test_run_on_a_header_only_file_writes_a_header_only_output(tmp_path, capsys):
+    requests = tmp_path / "empty.csv"
+    requests.write_text("request_id,time_s,src,dst\n", encoding="utf-8")
+    out = tmp_path / "output.csv"
+    assert main(["run", "--config", str(EXAMPLE), "--requests", str(requests), "--out", str(out)]) == 0
+    assert out.read_text(encoding="utf-8") == "request_id,time_s,src,dst,elevator_id,event,floor\n"
+    assert read_output_csv(out) == []
+    assert "| etd | 0 |" in capsys.readouterr().out
+
+
 def test_errors_fail_with_a_clear_message(tmp_path, capsys):
     assert main(["run", "--requests", str(tmp_path / "missing.csv"),
                  "--out", str(tmp_path / "o.csv")]) == 1
