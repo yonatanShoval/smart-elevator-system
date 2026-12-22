@@ -56,6 +56,7 @@ def build_parser():
                      help="allocation method (default: %(default)s)")
     run.add_argument("--out", default="data/output.csv",
                      help="output file, overwritten if it exists (default: %(default)s)")
+    _add_parking(run)
 
     compare = commands.add_parser("compare", help="run every allocator on the same requests")
     _add_config(compare)
@@ -73,6 +74,7 @@ def build_parser():
     compare.add_argument("--out-dir", default="data/compare",
                          help="folder for the requests, outputs and comparison.md "
                               "(default: %(default)s)")
+    _add_parking(compare)
 
     metrics = commands.add_parser("metrics", help="compute the metrics of an output.csv file")
     metrics.add_argument("output", help="an output.csv file (ours or another group's)")
@@ -82,6 +84,12 @@ def build_parser():
 def _add_config(parser):
     parser.add_argument("--config", default="config/example.config.json",
                         help="configuration file (default: %(default)s)")
+
+
+def _add_parking(parser):
+    parser.add_argument("--parking", choices=("on", "off"), default="off",
+                        help="idle elevators park at the lobby under up-peak traffic "
+                             "(default: %(default)s)")
 
 
 def main(argv=None):
@@ -111,10 +119,10 @@ def main(argv=None):
 def _run(args):
     config = load_config(args.config)
     requests = read_requests_csv(args.requests)
-    metrics = simulate(config, requests, args.allocator, args.out)
-    print("Wrote {} rows to {} ({}, {} requests, seed {})".format(
+    metrics = simulate(config, requests, args.allocator, args.out, args.parking == "on")
+    print("Wrote {} rows to {} ({}, {} requests, seed {}, parking {})".format(
         3 * metrics["passengers"] + metrics["full_car_events"], args.out,
-        args.allocator, len(requests), config.seed))
+        args.allocator, len(requests), config.seed, args.parking))
     print(table({args.allocator: metrics}))
 
 
@@ -122,13 +130,16 @@ def _compare(args):
     config = load_config(args.config)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    parking = args.parking == "on"
     if args.seeds is None:
         path = args.requests or "data/requests.csv"
         requests = read_requests_csv(path)
         results = {}
         for name in ALLOCATORS:
-            results[name] = simulate(config, requests, name, out_dir / "output_{}.csv".format(name))
-        title = "Requests: {} ({} requests), seed {}".format(path, len(requests), config.seed)
+            results[name] = simulate(config, requests, name, out_dir / "output_{}.csv".format(name),
+                                     parking)
+        title = "Requests: {} ({} requests), seed {}, parking {}".format(
+            path, len(requests), config.seed, args.parking)
         text = "{}\n\n{}\n".format(title, table(results))
     else:
         seeds = [config.seed + k for k in range(args.seeds)]
@@ -141,11 +152,11 @@ def _compare(args):
             requests = read_requests_csv(path)  # run exactly what the file holds
             runs.append(dict(
                 (name, simulate(seed_config, requests, name,
-                                out_dir / "output_{}_seed{}.csv".format(name, seed)))
+                                out_dir / "output_{}_seed{}.csv".format(name, seed), parking))
                 for name in ALLOCATORS))
-        title = "Seeds {}..{} ({} runs), profile {}, {} s, {} arrivals per minute".format(
+        title = "Seeds {}..{} ({} runs), profile {}, {} s, {} arrivals per minute, parking {}".format(
             seeds[0], seeds[-1], len(seeds), args.profile, _number(args.duration),
-            _number(args.rate))
+            _number(args.rate), args.parking)
         text = "{}\nEvery value is the mean over the seeds.\n\n{}\n".format(
             title, table(average(runs), wins(runs)))
     (out_dir / "comparison.md").write_text(text, encoding="utf-8")
@@ -162,9 +173,9 @@ def _metrics(args):
 
 # ---- helpers ----
 
-def simulate(config, requests, allocator_name, out_path):
+def simulate(config, requests, allocator_name, out_path, parking=False):
     """Run one allocator, write its output.csv, and return its metrics."""
-    sim = Simulator(config, requests, ALLOCATORS[allocator_name](config))
+    sim = Simulator(config, requests, ALLOCATORS[allocator_name](config), parking)
     rows = sim.run()
     write_output_csv(out_path, rows)
     return Metrics.compute(rows, sim.reissued, sim.allocation_times_s)

@@ -9,6 +9,12 @@ follows is the plan the allocator computed.
 The simulator reports every elevator at t=0 and at every doors-closed, so the
 models remove a stop only when it has really ended; plan.stops[0] is always
 the stop the elevator is heading to, or serving.
+
+Parking (step 8.7): a stop with no pickups and no dropoffs is a parking stop.
+It comes only from a parking report (park_state). It is soft: at every
+doors-closed, the parking stops after the current one are dropped, so the
+report cancels them. The elevator reaches a parking stop only while it is
+empty, and stops there with the doors closed: it parks, or turns around.
 """
 
 import math
@@ -50,10 +56,36 @@ class ElevatorSim:
         self.version = 0
         self.left_behind = []
         self._close_at = None
+        self._doorless = False
 
     def next_stop(self):
         """The floor of the next (or current) stop, or None if there is none."""
         return self.plan.stops[0].floor if self.plan.stops else None
+
+    # ---- parking ----
+
+    def idle(self):
+        """Stopped with no plan: no stops and nobody inside."""
+        return self.status == IDLE and not self.plan.stops
+
+    def parking(self):
+        """True while the plan holds a parking stop (a stop with nobody to serve)."""
+        return any(_empty(s) for s in self.plan.stops)
+
+    def ready_at(self, lobby):
+        """Idle at the lobby, or on the way to park there."""
+        return (self.idle() and self.floor == lobby) or self.parking()
+
+    def park_state(self, lobby, now):
+        """The report that sends this idle elevator to park at the lobby.
+
+        The caller sends it to the allocator and then to after_report, as any
+        report; both models then hold one empty stop at the lobby.
+        """
+        if not self.idle() or self.onboard:
+            raise RuntimeError("elevator {}: only an idle, empty elevator can park".format(
+                self.spec.id))
+        return ElevatorState(self.spec.id, now, self.floor, [lobby], persons=0)
 
     # ---- reports ----
 
@@ -89,6 +121,11 @@ class ElevatorSim:
         if self.status == DOORS and self.opened_at is None and first != self.floor:
             # Only possible at the very moment of a zero-distance arrival: nothing moved yet.
             return [self._depart(now)], []
+        if self.status == DOORS and self._doorless and not _empty(self.plan.stops[0]):
+            # Arrived at a parking stop at this very instant, and now someone is to be
+            # served here: the doors open after all (the closing without doors is stale).
+            self._doorless = False
+            return [self._schedule(DOORS_OPENED, now + self.spec.door_open_s)], []
         if self.status == DOORS and self.opened_at is not None \
                 and request.request_id in self.plan.stops[0].pickups:
             # Merged into the stop whose doors are open (same instant): board now.
@@ -130,6 +167,14 @@ class ElevatorSim:
         self.status = DOORS
         self.opened_at = None
         self.left_behind = []
+        if _empty(self.plan.stops[0]):
+            # A parking stop: park, or turn around. Nobody to serve, so no door cycle.
+            if self.onboard:
+                raise RuntimeError("elevator {}: at a parking stop with passengers inside".format(
+                    self.spec.id))
+            self._doorless = True
+            return self._schedule(DOORS_CLOSED, now)
+        self._doorless = False
         return self._schedule(DOORS_OPENED, now + self.spec.door_open_s)
 
     # ---- doors ----
@@ -169,7 +214,10 @@ class ElevatorSim:
 
         Left-behind passengers are removed from the plan; a later stop left with
         no passenger is dropped, so the report does not send the elevator there.
+        Parking stops after this one are dropped too: the report cancels them.
         """
+        self._doorless = False
+        self.plan.stops = self.plan.stops[:1] + [s for s in self.plan.stops[1:] if not _empty(s)]
         left = self.left_behind
         self.left_behind = []
         gone = set(r.request_id for r in left)
@@ -201,3 +249,8 @@ class ElevatorSim:
         floor = request.dst if event == "DROPOFF" else request.src
         return OutputRow(request.request_id, time_s, request.src, request.dst,
                          self.spec.id, event, floor)
+
+
+def _empty(stop):
+    """A parking stop: nobody boards or alights there."""
+    return not (stop.pickups or stop.dropoffs)

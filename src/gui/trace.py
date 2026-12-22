@@ -78,7 +78,11 @@ class Move:
 
 
 class DoorStop:
-    """A stop at a floor. t_event is the time output rows refer to (doors opened)."""
+    """A stop at a floor. t_event is the time output rows refer to (doors opened).
+
+    doorless: the doors never opened (a parking stop: park, or turn around).
+    Such a stop has no output rows, so find_stop skips it.
+    """
 
     kind = "doors"
 
@@ -89,6 +93,7 @@ class DoorStop:
         self.t_close_start = INF
         self.t_closed = INF
         self.t_event = None
+        self.doorless = False
 
     @property
     def start(self):
@@ -131,7 +136,7 @@ class MotionTrace:
         """Index the segments; call once after the last add."""
         self.segments.sort(key=lambda s: s.start)  # stable: equal starts keep their order
         self._starts = [s.start for s in self.segments]
-        self._stops = [s for s in self.segments if s.kind == "doors"]
+        self._stops = [s for s in self.segments if s.kind == "doors" and not s.doorless]
         # A clamped replay stop can arrive after its row time: index by the earlier one.
         self._stop_starts = [_stop_low(s) for s in self._stops]
 
@@ -317,10 +322,16 @@ class TraceRecorder(SimulationListener):
         self._state[elevator_id] = OPEN
 
     def _closed(self, elevator_id, t):
+        stop = self._stop[elevator_id]
+        if self._state[elevator_id] == OPENING:
+            # A parking stop (park or turn around): the doors stay closed.
+            stop.doorless = True
+            stop.t_opened = stop.t_close_start = stop.t_closed = t
+            self._state[elevator_id] = IDLE
+            return
         if self._state[elevator_id] != OPEN:
             raise RuntimeError("elevator {}: doors closed at {} while {}".format(
                 elevator_id, t, self._state[elevator_id]))
-        stop = self._stop[elevator_id]
         spec = self.traces[elevator_id].spec
         stop.t_closed = t
         stop.t_close_start = max(stop.t_opened, t - spec.door_close_s)

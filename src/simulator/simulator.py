@@ -14,6 +14,7 @@ from src.simulator.events import (
     Event,
     EventQueue,
 )
+from src.simulator.parking import ParkingPolicy
 
 # A passenger who finds the elevator full this many times in a row stops the run.
 MAX_REISSUES = 100
@@ -37,12 +38,23 @@ class Simulator:
     allocation_times_s holds the wall-clock seconds of every allocator.allocate
     call, in call order (re-requests included). It is measured, so it differs
     between runs; it never affects the simulation or output.csv.
+
+    With parking=True, idle elevators park at the lobby under up-peak traffic
+    (src/simulator/parking.py). parking_moves lists every parking move as
+    (time_s, elevator_id).
     """
 
-    def __init__(self, config, requests, allocator):
+    def __init__(self, config, requests, allocator, parking=False):
         self.building = config.building
         self.allocator = allocator
         self.routing = allocator.routing_policy()
+        self.parking = None
+        if parking:
+            lobby = self.building.metadata.lobby_floor
+            if lobby is None:
+                raise ValueError("parking needs lobby_floor in the building metadata")
+            self.parking = ParkingPolicy(lobby)
+        self.parking_moves = []
         self.rng = random.Random(config.seed)
         self.elevators = {}
         for spec in self.building.elevators:
@@ -128,6 +140,10 @@ class Simulator:
             self.elevators[spec.id].plan.advance(t)  # as ETDAllocator.allocate does
         events, rows = elevator.assign(request, self.routing, t, self.rng)
         self.rows.extend(rows)
+        if self.parking is not None:
+            if request.request_id not in self.reissued:
+                self.parking.observe(request)
+            events.extend(self._park_idle(t))
         return events
 
     def _checked_elevator(self, request, response):
@@ -151,6 +167,21 @@ class Simulator:
         events = elevator.after_report(state, t)
         for request in left_behind:
             events.append(Event(t, REQUEST_ARRIVAL, {"request": self._reissue(request, t)}))
+        if self.parking is not None:
+            events.extend(self._park_idle(t))
+        return events
+
+    def _park_idle(self, t):
+        """Send idle elevators to park, if the policy says so. Returns their events.
+
+        The parking report goes to the allocator and to the mirror, like any report.
+        """
+        events = []
+        for elevator in self.parking.choose(list(self.elevators.values()), t):
+            state = elevator.park_state(self.parking.lobby_floor, t)
+            self.allocator.update(state)
+            events.extend(elevator.after_report(state, t))
+            self.parking_moves.append((t, elevator.spec.id))
         return events
 
     def _reissue(self, request, t):

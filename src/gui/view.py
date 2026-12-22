@@ -64,10 +64,14 @@ class SimulationView(SimulationListener):
         return self._renderer
 
 
-def run_live(config, requests, algorithm):
-    """Simulate one allocator with a SimulationView listening; returns the finished view."""
+def run_live(config, requests, algorithm, parking=False):
+    """Simulate one allocator with a SimulationView listening; returns the finished view.
+
+    With parking, idle elevators park at the lobby under up-peak traffic; those
+    moves have no output.csv row and are drawn from the snapshots.
+    """
     view = SimulationView(config.building, algorithm)
-    simulator = Simulator(config, requests, ALLOCATORS[algorithm](config))
+    simulator = Simulator(config, requests, ALLOCATORS[algorithm](config), parking)
     simulator.add_listener(view)
     rows = simulator.run()
     view.finish(rows, simulator.reissued)

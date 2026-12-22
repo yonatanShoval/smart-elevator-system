@@ -4,6 +4,7 @@
     python -m src.gui --mode single --allocator etd --config ... --requests ...
     python -m src.gui --mode replay --config ... --requests ... --output path/to/output.csv
     python -m src.gui --mode race --demo      (small demo building, visualization only)
+    python -m src.gui --mode race --requests data/requests_up_peak.csv --parking on
 
 race    -- ETD, SCAN and FCFS side by side: same config, requests and seed, one clock
 single  -- one allocator, bigger view
@@ -32,6 +33,9 @@ def build_parser():
     parser.add_argument("--allocator", choices=C.ALGORITHM_ORDER, default="etd",
                         help="single mode: allocation method (default: %(default)s)")
     parser.add_argument("--output", help="replay mode: the output.csv to show")
+    parser.add_argument("--parking", choices=("on", "off"), default="off",
+                        help="race and single modes: idle elevators park at the lobby under "
+                             "up-peak traffic (default: %(default)s)")
     parser.add_argument("--speed", type=float, choices=C.SPEEDS,
                         help="starting speed (default: {:g} with --demo, else {:g})".format(
                             C.DEMO_SPEED, C.DEFAULT_SPEED))
@@ -60,10 +64,11 @@ def load_views(args):
 
     config = load_config(args.config)
     requests = read_requests_csv(args.requests)
+    parking = args.parking == "on"
     if args.mode == "race":
-        return [run_live(config, requests, name) for name in C.ALGORITHM_ORDER], None
+        return [run_live(config, requests, name, parking) for name in C.ALGORITHM_ORDER], None
     if args.mode == "single":
-        return [run_live(config, requests, args.allocator)], None
+        return [run_live(config, requests, args.allocator, parking)], None
     rows = read_output_csv(args.output)
     extra = check_replay_inputs(config, requests, rows)
     if extra:
@@ -82,6 +87,8 @@ def main(argv=None):
     args = apply_defaults(parser, parser.parse_args(argv))
     if args.mode == "replay" and not args.output:
         parser.error("--mode replay needs --output")
+    if args.mode == "replay" and args.parking == "on":
+        parser.error("--parking applies to race and single modes; replay shows an output.csv as is")
     try:
         import pygame  # noqa: F401
     except ImportError:

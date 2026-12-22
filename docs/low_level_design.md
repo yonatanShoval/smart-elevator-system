@@ -89,6 +89,11 @@ classDiagram
     Simulator o-- ElevatorSim
     Simulator --> EventQueue
     Simulator --> SimulationListener
+    Simulator --> ParkingPolicy : optional
+    class ParkingPolicy {
+        +observe(request) None
+        +choose(elevators, now) list~ElevatorSim~
+    }
     ElevatorSim --> ElevatorSpec
     ElevatorSim o-- ElevatorModel
 
@@ -493,12 +498,25 @@ Reports correct the difference, and only reports remove stops (`allocation_metho
 | `after_report(state, now)` | `ElevatorState`, float | list of `Event` | Syncs the mirror with the report just sent; departs or becomes idle |
 | `next_stop()` | – | int or None | Floor of the next or current stop |
 | `to_state(time_s)` | float | `ElevatorState` | Report in contract form: `queue` is the stops after the current one; while moving, `floor` is the last floor passed; `persons` is the count inside; no `load_kg` (the contract has no passenger weight) |
+| `idle()` | – | bool | Stopped, no stops planned |
+| `parking()` | – | bool | The plan holds a parking stop |
+| `ready_at(lobby)` | int | bool | Idle at the lobby, or on the way to park there (§7.8) |
+| `park_state(lobby, now)` | int, float | `ElevatorState` | The report that sends this idle, empty elevator to park: `queue = [lobby]` |
+
+Parking stop (§7.8): a stop with no pickups and no dropoffs.
+It enters the plan only from a parking report, as an unplanned floor in `ElevatorModel.sync`.
+
+| Situation | Behaviour |
+|---|---|
+| Arrival at a parking stop | No door cycle: `DOORS_CLOSED` at the arrival time, then the usual report. The elevator parks (nothing else planned) or turns around. It is always empty there; otherwise `RuntimeError` |
+| A request is merged into that stop at the same instant | The closing without doors becomes stale; the doors open after `door_open_s` |
+| Doors close at any stop | Parking stops after the current one are dropped before the report (soft stop) |
 
 ### 7.4 `Simulator`
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `__init__(config, requests, allocator)` | `SimulationConfig`, list of `Request`, `Allocator` | – | Checks every request (below); creates one `ElevatorSim` per elevator; takes `allocator.routing_policy()`; seeds its own `random.Random` with `config.seed` |
+| `__init__(config, requests, allocator, parking=False)` | `SimulationConfig`, list of `Request`, `Allocator`, bool | – | Checks every request (below); creates one `ElevatorSim` per elevator; takes `allocator.routing_policy()`; seeds its own `random.Random` with `config.seed`. With `parking`, creates a `ParkingPolicy` (§7.8); `ValueError` if the building has no `lobby_floor` |
 | `add_listener(listener)` | `SimulationListener` | None | Registers an observer |
 | `run()` | – | list of `OutputRow` | Processes events until all passengers arrive. Runs once |
 
@@ -506,6 +524,7 @@ Reports correct the difference, and only reports remove stops (`allocation_metho
 |---|---|---|
 | `reissued` | dict new id → original id | Requests the simulator created for passengers who found the elevator full, e.g. `{"R7-r1": "R7"}`. Used by the metrics |
 | `allocation_times_s` | list of float | Wall-clock seconds of every `allocator.allocate` call (`time.perf_counter`), re-requests included. Measured, so it differs between runs; never in `output.csv`. With `RemoteAllocator` it includes the communication |
+| `parking_moves` | list of (float, str) | Every parking move as `(time_s, elevator_id)`; empty without parking |
 
 Behaviour notes:
 
@@ -519,6 +538,7 @@ Behaviour notes:
 | Doors finish closing at a stop | Sends `allocator.update(elevator.to_state(t))`: `time_s` = free to leave, `floor` = this stop, `queue` = remaining stops |
 | Elevator full at pickup | At doors closed, after the report, the passenger issues a new `Request` at that time, id `<original>-r<n>` (`R7-r1`, `R7-r2`). An id that already exists is a `ValueError`; more than 100 re-requests of one passenger is a `RuntimeError` |
 | End of `run` | `RuntimeError` if any passenger was not delivered |
+| Parking on, after each request and each doors-closed | Original requests (not re-requests) enter the policy's window; the elevators the policy chooses get a parking report (§7.8) |
 
 With ETD, an elevator is never full at a pickup: rule R5 and the exact `persons` reports prevent it.
 The full-elevator path is still required by the contract; tests create the case with a routing policy that ignores capacity.
@@ -559,10 +579,63 @@ The link is never guessed from the shape of an id.
 
 | Command | Description |
 |---|---|
-| `run --allocator etd\|fcfs\|scan --requests F --out O` | One run; writes `output.csv`, prints the metrics |
+| `run --allocator etd\|fcfs\|scan --requests F --out O [--parking on\|off]` | One run; writes `output.csv`, prints the metrics |
 | `compare --requests F` | Every allocator on the same file; writes `output_<allocator>.csv` and `comparison.md` in `--out-dir` |
 | `compare --seeds N [--duration --rate --profile]` | For seeds `config.seed` to `config.seed + N - 1`: generates `requests_seed<s>.csv`, runs every allocator with that seed. The table shows the mean over the seeds, and the number of wins: runs where the allocator had the lowest mean total time (a tie counts for each) |
 | `metrics O` | The metrics of any `output.csv`, without re-request links |
+
+`run` and `compare` take `--parking on|off` (§7.8); the default is `off`, so earlier results are reproduced exactly.
+
+### 7.8 Idle parking at the lobby – `src/simulator/parking.py` (step 8.7)
+
+A simulator policy, not an allocator feature (CLAUDE.md open item 3, option A).
+The contract and `output.csv` do not change. It applies equally to ETD, SCAN and FCFS.
+
+`ParkingPolicy(lobby_floor)`:
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `observe(request)` | `Request` | None | Adds an original request to the window; re-requests are not counted (same passenger) |
+| `lobby_heavy(now)` | float | bool | The window `(now − WINDOW_S, now]` has at least `MIN_REQUESTS` requests and more than `LOBBY_SHARE` of them start at `lobby_floor` |
+| `choose(elevators, now)` | list of `ElevatorSim`, float | list of `ElevatorSim` | If lobby-heavy: idle elevators that serve the lobby and are not there, nearest first (equal travel times keep the building order), so that at most `MAX_READY_AT_LOBBY` are ready there |
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `WINDOW_S` | 600 | Sliding window: the last 10 minutes of requests |
+| `LOBBY_SHARE` | 0.5 | "Most": strictly more than half start at the lobby |
+| `MIN_REQUESTS` | 10 | Fewer requests in the window: no decision, no parking |
+| `MAX_READY_AT_LOBBY` | 1 | Elevators idle at the lobby or on the way to park there |
+
+When: after every request arrival, and after every doors-closed (an elevator may have just become idle).
+
+How the allocator learns about it: the simulator sends `park_state`, an ordinary `ElevatorState`
+with `queue = [lobby_floor]`, to the allocator and to the mirror.
+Both models hold the same empty stop, so they stay equal.
+
+Soft stop, cancelled late:
+if the parking elevator gets a request, both models plan around the parking stop.
+At the next doors-closed, the simulator drops every parking stop after the current one,
+and that report cancels it for the allocator as well.
+Example: E1 leaves floor 5 to park at 0, and a call from 3 to 9 comes.
+The plan is `[3, 9, 0]`; at the doors-closed at 3 the report is `queue = [9]`, and E1 never goes to 0.
+
+Rules that hold (tested):
+
+- The elevator reaches a parking stop only while empty: a passenger boards at a stop whose doors-closed cancels it.
+- At a parking stop the doors stay closed: it parks, or it turns around.
+  A turn-around happens when a call comes from behind while the elevator is going down to park:
+  it cannot reverse in mid-shaft (rule R3), so it stops at the lobby, doors closed, and comes back.
+- Only elevators that serve `lobby_floor` park.
+
+Known limitation (possible future improvement).
+The contract allows reports while moving (`floor` = last floor passed),
+but `ElevatorModel.sync` reads every report as "doors closed, free to leave `floor` at `time_s`".
+A report sent while moving would make the model restart the trip from rest.
+So the cancel waits for the next doors-closed, and until then the allocator's estimates include one
+door cycle at the parking stop, which does not happen.
+An in-motion `sync` (the model continues the current trip from the reported position)
+would allow an immediate cancel and a turn-around at the nearest floor where the elevator can still stop.
+It is not done, so the allocator, which also runs on the ESP32, stays unchanged.
 
 ---
 
@@ -621,6 +694,10 @@ Queries: `position(t)`, `display_floor(t)` (last floor passed, as `ElevatorState
 | `DOORS_OPENED`, `DOORS_CLOSED` | Door times; closing starts `door_close_s` before closed |
 
 So every move the simulator makes is drawn, also one with no `output.csv` row (step 8.7, parking).
+A stop whose doors closed without opening (a parking stop, §7.8) is drawn with the doors closed;
+it has no rows, so `find_stop` skips it.
+`run_live(config, requests, algorithm, parking=False)` and `python -m src.gui --parking on`
+draw parking in race and single modes; replay shows an `output.csv` as it is.
 
 `build_replay_traces(building, rows)` returns `(traces, conflicts)`.
 Each elevator's stops are the distinct `(time, floor)` of its `PICKUP` and `DROPOFF` rows.

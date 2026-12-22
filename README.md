@@ -85,6 +85,17 @@ python -m src.simulator compare --seeds 5 --profile up_peak
 The table shows the mean over the seeds, and how many runs each allocator won (lowest mean total time).
 Files go to `data/compare/` (`--out-dir`), including the table as `comparison.md`.
 
+## Idle parking at the lobby
+
+With `--parking on` (`run` and `compare`; default `off`), an idle elevator drives to the lobby to park
+when most requests of the last 10 minutes start there (up-peak traffic).
+It is a simulator policy: the same for every allocator, and `output.csv` keeps its format.
+Details: `docs/low_level_design.md` §7.8.
+
+```powershell
+python -m src.simulator compare --seeds 5 --profile up_peak --parking on --out-dir data/compare_parking
+```
+
 ## Metrics of any output file
 
 Works on output files of other groups too:
@@ -127,6 +138,14 @@ One allocator, bigger view:
 
 ```powershell
 python -m src.gui --mode single --allocator etd --config config/example.config.json --requests data/requests.csv
+```
+
+To see parking, run a live mode (race or single) on an up-peak file with `--parking on`.
+A parking move has no `output.csv` row, so replay mode cannot show it.
+The car drives to the lobby with no one inside and waits there with its doors closed:
+
+```powershell
+python -m src.gui --mode race --config config/example.config.json --requests data/requests_up_peak.csv --parking on
 ```
 
 Replay of any `output.csv`, also another group's:
