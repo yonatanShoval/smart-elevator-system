@@ -34,6 +34,7 @@ classDiagram
         <<interface>>
         +allocate(request) Response
         +update(state) None
+        +routing_policy() RoutingPolicy
     }
     class ETDAllocator
     class RemoteAllocator
@@ -42,6 +43,14 @@ classDiagram
     ETDAllocator o-- ElevatorModel
     ElevatorModel --> ElevatorSpec
     RemoteAllocator --> Transport
+
+    class RoutingPolicy {
+        <<interface>>
+        +route(model, request) list~Stop~
+    }
+    class BestInsertionRouting
+    RoutingPolicy <|-- BestInsertionRouting
+    Allocator --> RoutingPolicy
 
     class Transport {
         <<interface>>
@@ -65,10 +74,12 @@ classDiagram
         +add_listener(listener) None
     }
     Simulator --> Allocator
+    Simulator --> RoutingPolicy
     Simulator o-- ElevatorSim
     Simulator --> EventQueue
     Simulator --> SimulationListener
     ElevatorSim --> ElevatorSpec
+    ElevatorSim o-- ElevatorModel
 
     class SimulationListener {
         <<interface>>
@@ -208,6 +219,7 @@ Common methods:
 |---|---|---|---|
 | `allocate(request)` | `Request` | `Response` | Chooses an elevator. The assignment is final |
 | `update(state)` | `ElevatorState` | None | Corrects the internal model from a real state report |
+| `routing_policy()` | – | `RoutingPolicy` | How the elevators this allocator assigns order their stops (§3.5). Not a contract message; used by the simulator on the PC |
 
 ### 3.2 `Stop` – internal
 
@@ -229,6 +241,7 @@ What the allocator believes about one elevator.
 | `stops` | list of `Stop` | Planned stops, in order |
 | `onboard` | int | Passengers currently inside |
 | `full` | bool | Set when a report shows `load_kg >= max_weight_kg`; cleared by the next report |
+| `reported` | bool | Set by the first report; from then on only reports remove stops |
 
 Movement is derived, not stored, so it cannot get out of step with the data:
 
@@ -237,20 +250,25 @@ moving    = stops is not empty and time_s < now
 direction = sign(stops[0].floor - floor)        # when moving
 ```
 
-Before planning, the model advances its own prediction to `now`:
-stops whose predicted departure is not after `now` are removed,
+Before planning, the model advances to `now` (`allocation_method.md` §7.1).
+Before the first report, stops whose predicted departure is not after `now` are removed,
 and `floor`, `time_s` and `onboard` are updated from them.
+After it, only reports remove stops, and a late first stop cannot end before `now`.
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `advance(now)` | float | None | Removes the stops predicted to be done by `now` |
+| `advance(now)` | float | None | Brings the model to `now`; removes predicted stops only before the first report |
 | `position(now)` | float | (float, float) | Real position (floor as a float) and speed, by the motion model |
 | `nearest_stop_floor(now)` | float | int or None | Nearest floor the moving elevator can still brake for (rule R3) |
-| `plan_with(request)` | `Request` | list of `Stop` | Tentative stop list with the request inserted, keeping SCAN order. Does not modify the model |
+| `best_insertion(request, ignore_full)` | `Request`, bool | (float, list of `Stop`) | The valid insertion of least marginal cost, or `(INF, None)` |
+| `fallback(request)` | `Request` | (float, list of `Stop`) | Cost and plan of appending the request at the end (`allocation_method.md` §4.2) |
+| `plan_with(request)` | `Request` | list of `Stop` | The best insertion's plan. Does not modify the model |
 | `arrival_times(stops, now)` | list of `Stop`, float | dict id → float | Estimated drop-off time of every passenger on the plan |
-| `is_full_at(stops, request_id)` | list of `Stop`, str | bool | Whether capacity would be exceeded at the request's pickup |
+| `is_full_at(stops, request_id)` | list of `Stop`, str | bool | Rule R5: whether the request's boarding makes the car exceed `max_persons` |
 | `commit(stops)` | list of `Stop` | None | Adopts a plan after assignment |
 | `sync(state)` | `ElevatorState` | None | Updates floor, time and remaining stops from a report |
+
+Every validity rule checks only what the insertion changes (`allocation_method.md` §4).
 
 ### 3.4 `ETDAllocator(Allocator)` – the local implementation
 
@@ -274,7 +292,28 @@ Tie-breaking, so results are deterministic:
 | Between plans of one elevator | The earliest insertion: the smallest `(i, j)` |
 
 An elevator flagged `full` gets no new pickups.
-If every eligible elevator is flagged `full`, the flag is ignored, so every request gets a `Response`.
+If every eligible elevator is flagged `full`, the flag is ignored.
+If no eligible elevator then has a valid insertion, the cheapest `fallback` plan is used,
+so every valid request gets a `Response`.
+
+| Method | Returns |
+|---|---|
+| `routing_policy()` | `BestInsertionRouting()` |
+
+### 3.5 `RoutingPolicy` – interface
+
+How the elevator a request was assigned to orders its stops.
+Each allocator has its own policy, and the simulator moves every elevator by it,
+so the allocator's estimates match the simulated elevator,
+and a baseline allocator (Step 8.4) does not profit from ETD's routing.
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `route(model, request)` | `ElevatorModel`, `Request` | list of `Stop` | The new stop list with the request inserted. `model` is already advanced to `request.time_s`; it is not modified |
+
+| Implementation | Allocator | Plan |
+|---|---|---|
+| `BestInsertionRouting` | `ETDAllocator`, `RemoteAllocator` | `best_insertion(request, ignore_full=True)`, else `fallback(request)`: the plan `ETDAllocator` commits |
 
 ---
 
@@ -297,6 +336,7 @@ Implementations: `WifiTransport` or `BleTransport`, chosen in Task 11.
 | `__init__(transport, config)` | `Transport`, dict | – | Sends the configuration once, before any request (contract §4) |
 | `allocate(request)` | `Request` | `Response` | Sends the request, waits for the response, checks that `request_id` matches |
 | `update(state)` | `ElevatorState` | None | Sends the state report |
+| `routing_policy()` | – | `RoutingPolicy` | `BestInsertionRouting()`: the ESP32 runs ETD, so the simulator runs the same insertion locally |
 
 ---
 
@@ -369,7 +409,10 @@ Special cases:
 |---|---|---|
 | `time_s` | float | Event time |
 | `kind` | `REQUEST_ARRIVAL`, `ELEVATOR_ARRIVAL`, `DOORS_OPENED`, `DOORS_CLOSED` | Event type |
-| `data` | dict | Event details, such as request or elevator id |
+| `data` | dict | `request` for a request; `elevator_id` and `version` for an elevator event |
+
+When an elevator's plan changes, its pending event may no longer be valid.
+Each elevator counts a `version`; an event with an older version is skipped when popped (lazy deletion).
 
 ### 7.2 `EventQueue`
 
@@ -383,36 +426,68 @@ Special cases:
 
 The elevator as it really behaves in the simulation.
 
+It follows a mirror of the allocator's model: its own `ElevatorModel`,
+given the same inputs as the allocator's model gets.
+So the elevator follows the plan the allocator computed, also with `RemoteAllocator`,
+which returns only an `elevator_id`.
+
+| Input | Allocator's model | Mirror |
+|---|---|---|
+| A request arrives | `advance(t)` of the eligible elevators, then insertion | Same `advance(t)`, then `routing.route(plan, request)` |
+| Doors closed | `sync(state)` | `sync(state)` with the same report |
+
+The mirror predicts boarding with the mean time; the simulation samples it.
+Reports correct the difference, and only reports remove stops (`allocation_method.md` §7.1).
+
 | Attribute | Type | Description |
 |---|---|---|
 | `spec` | `ElevatorSpec` | Static data |
-| `floor` | int | Current or last passed floor |
-| `status` | `IDLE`, `MOVING`, `DOORS` | Current activity |
-| `stops` | list of `Stop` | Remaining stops |
+| `floor` | int | The floor it is at, or last departed from |
+| `status` | `IDLE`, `MOVING`, `DOORS` | Current activity; `DOORS` covers opening, open and closing |
+| `plan` | `ElevatorModel` | The mirror; `plan.stops` is the route, `plan.stops[0]` the next or current stop |
 | `onboard` | list of `Request` | Passengers inside |
+| `waiting` | dict id → `Request` | Assigned here, not yet on board |
+| `departed_at`, `target` | float, int | When it left `floor`, and where it is going (`MOVING`) |
+| `opened_at` | float or None | When the doors opened at the current stop |
+| `version` | int | For lazy deletion of stale events |
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `assign(request)` | `Request` | None | Adds the request's stops in SCAN order |
-| `next_stop()` | – | `Stop` or None | The next stop to travel to |
-| `to_state(time_s)` | float | `ElevatorState` | Report in contract form |
+| `assign(request, routing, now, rng)` | `Request`, `RoutingPolicy`, float, `random.Random` | (events, rows) | Commits the routing policy's plan; departs if idle, changes target if moving (R3 allows only reachable floors) |
+| `arrive(now)` | float | `Event` | At the target floor; doors open after `door_open_s` |
+| `open_doors(now, rng)` | float, `random.Random` | (`Event`, rows) | Drops off, then boards; one sampled boarding time per passenger; a passenger who does not fit is left behind |
+| `close_doors(now)` | float | (`ElevatorState`, list of `Request`) | The report, and the passengers left behind (removed from the plan) |
+| `after_report(state, now)` | `ElevatorState`, float | list of `Event` | Syncs the mirror with the report just sent; departs or becomes idle |
+| `next_stop()` | – | int or None | Floor of the next or current stop |
+| `to_state(time_s)` | float | `ElevatorState` | Report in contract form: `queue` is the stops after the current one; while moving, `floor` is the last floor passed; `persons` is the count inside; no `load_kg` (the contract has no passenger weight) |
 
 ### 7.4 `Simulator`
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `__init__(config, requests, allocator)` | `SimulationConfig`, list of `Request`, `Allocator` | – | Creates one `ElevatorSim` per elevator; seeds its own `random.Random` with `config.seed` |
+| `__init__(config, requests, allocator)` | `SimulationConfig`, list of `Request`, `Allocator` | – | Checks every request (below); creates one `ElevatorSim` per elevator; takes `allocator.routing_policy()`; seeds its own `random.Random` with `config.seed` |
 | `add_listener(listener)` | `SimulationListener` | None | Registers an observer |
-| `run()` | – | list of `OutputRow` | Processes events until all passengers arrive |
+| `run()` | – | list of `OutputRow` | Processes events until all passengers arrive. Runs once |
+
+| Attribute | Type | Description |
+|---|---|---|
+| `reissued` | dict new id → original id | Requests the simulator created for passengers who found the elevator full, e.g. `{"R7-r1": "R7"}`. Used by the metrics |
 
 Behaviour notes:
 
 | Situation | Behaviour |
 |---|---|
-| Request arrival | Calls `allocator.allocate`, records `ASSIGN` |
+| Construction | Fails with `ValueError` if any request has a duplicate id, an invalid time, `src == dst`, or no elevator serving both floors. Nothing is simulated |
+| Start of `run` | Sends every elevator's state at `t = 0` (idle at `initial_floor`) to the allocator and the mirror |
+| Request arrival | Calls `allocator.allocate`; checks the `Response` (same `request_id`; the elevator exists and serves both floors, contract §13 rule 8), else `ValueError`; records `ASSIGN`; assigns the elevator |
 | Doors opened | Passengers alight (`DROPOFF`) and board (`PICKUP`); boarding times sampled from `BoardingTime` |
+| A request merged into a stop whose doors are open | Possible only at the same instant; the passenger boards then, and the doors close later |
 | Doors finish closing at a stop | Sends `allocator.update(elevator.to_state(t))`: `time_s` = free to leave, `floor` = this stop, `queue` = remaining stops |
-| Elevator full at pickup | The passenger issues a new `Request` with a new id, as defined in the contract |
+| Elevator full at pickup | At doors closed, after the report, the passenger issues a new `Request` at that time, id `<original>-r<n>` (`R7-r1`, `R7-r2`). An id that already exists is a `ValueError`; more than 100 re-requests of one passenger is a `RuntimeError` |
+| End of `run` | `RuntimeError` if any passenger was not delivered |
+
+With ETD, an elevator is never full at a pickup: rule R5 and the exact `persons` reports prevent it.
+The full-elevator path is still required by the contract; tests create the case with a routing policy that ignores capacity.
 
 ### 7.5 `SimulationListener` – interface
 
@@ -444,7 +519,7 @@ Behaviour notes:
 
 | Pattern | Where |
 |---|---|
-| Strategy | `Allocator` with `ETDAllocator` and `RemoteAllocator` |
+| Strategy | `Allocator` with `ETDAllocator` and `RemoteAllocator`; `RoutingPolicy` with `BestInsertionRouting` |
 | Proxy | `RemoteAllocator` represents the allocator on the ESP32 |
 | Observer | `SimulationListener` and `SimulationView` |
 | Dependency Inversion | `Simulator` depends on `Allocator`, not on an implementation |

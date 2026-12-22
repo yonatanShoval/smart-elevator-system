@@ -73,6 +73,10 @@ There are two implementations of this interface:
 Switching between them changes only which object is created at startup.
 The rest of the system is unchanged.
 
+Each allocator also names its routing policy (`routing_policy()`): how an assigned elevator orders its stops.
+This is not a message; the simulator uses it on the PC to move each elevator along the plan the allocator computed
+(`low_level_design.md` §3.5).
+
 Design patterns used:
 
 ```

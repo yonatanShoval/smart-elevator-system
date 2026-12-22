@@ -5,6 +5,7 @@ Also runs on MicroPython: plain classes, no file access.
 
 from src.algorithm.allocator import Allocator
 from src.algorithm.elevator_model import EPS, ElevatorModel
+from src.algorithm.routing import BestInsertionRouting
 from src.models.messages import Response
 
 
@@ -39,9 +40,9 @@ class ETDAllocator(Allocator):
             # Every eligible elevator reported full: a Response is still required.
             best = self._choose(models, request, ignore_full=True)
         if best is None:
-            raise RuntimeError(
-                "request {}: no valid plan in any eligible elevator".format(request.request_id)
-            )
+            # No valid insertion anywhere (the models are out of step with reality):
+            # append the passenger at the end of the cheapest queue. Always possible.
+            best = self._fallback(models, request)
         model, plan = best
         model.commit(plan)
         return Response(request.request_id, model.spec.id)
@@ -59,11 +60,26 @@ class ETDAllocator(Allocator):
                 best_key = (cost, model.spec.id)
         return best
 
+    def _fallback(self, models, request):
+        """(model, append plan) of least cost; equal cost goes to the lower elevator id."""
+        best = None
+        best_key = None
+        for model in models:
+            cost, plan = model.fallback(request)
+            if best is None or _better(cost, model.spec.id, best_key):
+                best = (model, plan)
+                best_key = (cost, model.spec.id)
+        return best
+
     def update(self, state):
         """Correct the model of the reporting elevator."""
         if state.elevator_id not in self.models:
             raise ValueError("state report from unknown elevator {}".format(state.elevator_id))
         self.models[state.elevator_id].sync(state)
+
+    def routing_policy(self):
+        """Best insertion: the same plan this allocator commits to its own model."""
+        return BestInsertionRouting()
 
     def cost(self, model, request):
         """Marginal cost of the best plan of this elevator; INF if there is none."""

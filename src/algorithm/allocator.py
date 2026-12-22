@@ -15,3 +15,11 @@ class Allocator:
     def update(self, state):
         """Correct the internal model from an ElevatorState report."""
         raise NotImplementedError
+
+    def routing_policy(self):
+        """The RoutingPolicy that orders the stops of the elevators this allocator assigns.
+
+        Not a contract message: the simulator calls it once, on the PC, and moves
+        every elevator by it.
+        """
+        raise NotImplementedError

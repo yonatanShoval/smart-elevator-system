@@ -30,12 +30,21 @@ The allocator keeps one `ElevatorModel` per elevator:
 | `stops` | Ordered list of planned stops; each `Stop` has `floor`, `pickups`, `dropoffs` |
 | `onboard` | Passengers currently inside |
 | `moving` | True if the elevator has already left `floor` toward `stops[0]` |
+| `reported` | True once a state report has arrived for this elevator (Section 7) |
 
 The plan starts at:
 
 ```
 start_time = time_s              if moving
 start_time = max(time_s, now)    otherwise
+```
+
+A stop is removed from `stops` only when it has ended (Section 7).
+So while the elevator is late at `stops[0]` (boarding took longer than expected),
+it is still there, and it cannot leave before `now`:
+
+```
+departure from stops[0] = max(predicted departure, now)      if moving
 ```
 
 ---
@@ -54,6 +63,8 @@ for stop in stops:
     record doors_open for every pickup and dropoff at this stop
     n = len(stop.pickups) + len(stop.dropoffs)
     t = doors_open + n * boarding.mean + door_close_s
+    if stop is the first stop and moving:
+        t = max(t, now)                          # Section 2: a late stop has not ended yet
     f = stop.floor
 ```
 
@@ -84,12 +95,43 @@ All pairs `(i, j)` are tried. A candidate is valid only if all the following rul
 | R1 – Eligibility | The elevator serves both `src` and `dst` |
 | R2 – Pickup after request | Doors open at `src` no earlier than the request time |
 | R3 – Can still stop | If `moving`, the first stop must be a floor the elevator can still brake for (Section 4.1) |
-| R4 – Direction consistency | While any passenger is inside, the elevator only moves toward that passenger's destination |
-| R5 – Capacity | The number of passengers inside never exceeds `max_persons` |
+| R4 – Direction consistency | No passenger, the new one included, is carried away from (or past) their destination unless the current plan already does so |
+| R5 – Capacity | The new passenger's boarding does not make the number inside exceed `max_persons` |
 | R6 – Existing order | Existing stops keep their relative order |
 
 Rule R4 prevents zig-zag routes: a passenger is never carried away from their destination.
 Together with trying all positions, it produces SCAN-like routes (sweep in one direction, then reverse).
+
+Every rule checks only what the insertion changes.
+The model is a prediction, and it can be out of step with reality,
+for example when a report shows more passengers than the plan knows about.
+A problem that is already in the current plan must not reject every candidate:
+
+| Rule | Already in the current plan | Rejects the candidate? |
+|---|---|---|
+| R4 | Passenger `p` is carried away | No, if `p` was carried away before too. Yes, for anyone else |
+| R5 | The others alone exceed `max_persons` | No. It rejects only where the others fill the car exactly, so the new passenger makes it exceed |
+
+### 4.2 Fallback – an answer for every valid request
+
+If no candidate is valid in any eligible elevator, the passenger is appended at the end of the queue:
+pickup after the last stop, then dropoff.
+The elevator with the smallest marginal cost of this plan wins (ties: lower id).
+
+This plan is always possible.
+No existing stop moves, so R3, R4 and R6 hold for everyone already planned,
+and the new passenger rides straight from `src` to `dst`.
+If merging the pickup into the last stop would board the passenger before the request
+(that stop's doors already opened), the pickup is a separate stop at the same floor: the doors open again.
+Two existing stops at the same floor are never merged later; only a stop created for the new request is merged.
+
+Example (Section 8 configuration): E1 opened its doors at 7 at 22.22 to drop off R1.
+At 23.00 a passenger at 7 calls for floor 3.
+Every insertion boards them at 22.22, before the call (R2), so all are invalid. The fallback plan:
+
+```
+7 (R1 alights, doors close 25.92)  ->  7 (doors open again 27.92, R2 boards)  ->  3
+```
 
 Weight: the contract has no per-passenger weight, so capacity is checked by persons.
 If a state report shows `load_kg >= max_weight_kg`, the elevator is treated as full until the next report.
@@ -158,6 +200,8 @@ allocate(request):
             c = cost(times, base, request)
             if best is None or (c, elevator.id) < (best.cost, best.id):
                 best = (c, elevator.id, plan)
+    if best is None:                                                   # Section 4.2
+        best = cheapest append-at-end plan over the eligible elevators
     models[best.id].commit(best.plan)
     return Response(request.request_id, best.id)
 
@@ -188,6 +232,26 @@ The model is a prediction. After every stop, the simulator (or a real elevator) 
 | 3 | Keeps the remaining stops in the order reported in `queue` |
 
 This corrects differences caused by random boarding times, door delays, or a full elevator.
+
+### 7.1 Who removes a stop
+
+| Situation | A stop is removed by |
+|---|---|
+| At least one report has arrived for the elevator | Reports only |
+| No report yet | The prediction: `advance(now)` removes stops predicted to have ended |
+
+Why reports only: a report is sent exactly when a stop ends.
+Removing a stop by prediction loses information when reality is slower than predicted.
+`queue` carries floors only, so a stop removed too early comes back from the next report
+as an empty stop, without its passengers. The model then believes some passengers are inside
+who are still waiting, and forgets passengers who are really inside.
+
+Why prediction before the first report: the allocator must also work where nobody reports,
+for example another group's simulator that only sends requests.
+Without removal, the plan there would grow forever.
+
+Our simulator reports every elevator at `t = 0` and at every doors-closed,
+so in our runs stops are always removed by reports.
 
 ---
 

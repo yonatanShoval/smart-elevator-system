@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from src.algorithm.allocator import Allocator
+from src.algorithm.elevator_model import INF, Stop
 from src.algorithm.etd import ETDAllocator
+from src.algorithm.routing import RoutingPolicy
 from src.models.config import SimulationConfig
 from src.models.io import load_config
 from src.models.messages import ElevatorState, Request
@@ -247,6 +249,104 @@ def test_report_from_unknown_elevator_fails_loudly(example):
         example.update(ElevatorState("E9", 0.0, 0, []))
 
 
+def test_without_reports_stops_are_removed_by_prediction(after_r1):
+    # R1's doors close at 7 at 25.92; nobody reports, so the model moves on by itself.
+    model = after_r1.models["E1"]
+    model.advance(30.0)
+    assert (floors(model), model.floor, model.onboard) == ([], 7, 0)
+
+
+def test_after_a_report_only_reports_remove_stops(example):
+    example.update(ElevatorState("E1", 0.0, 0, [], persons=0))
+    example.allocate(Request("R1", 3.10, 0, 7))
+    model = example.models["E1"]
+    model.advance(30.0)  # predicted done at 25.92, but no report says so
+    assert floors(model) == [0, 7]
+    example.update(ElevatorState("E1", 26.5, 7, [], persons=0))
+    assert floors(model) == []
+
+
+def test_a_late_stop_cannot_end_before_now(example):
+    # Predicted: doors close at 0 at 8.80. At 10.00 no report has come: still at 0.
+    example.update(ElevatorState("E1", 0.0, 0, [], persons=0))
+    example.allocate(Request("R1", 3.10, 0, 7))
+    model = example.models["E1"]
+    model.advance(10.0)
+    assert model.arrival_times(model.stops, 10.0)["R1"] == pytest.approx(10.0 + 11.42 + 2.0, abs=0.005)
+
+
+# ---- robustness: an answer for every valid request ----
+
+def test_r108_model_out_of_step_with_reality_still_answers():
+    """The R108 failure, made small (one elevator, max_persons 4).
+
+    The model believes R46, R86 and R104 are inside (their pickups were lost),
+    but the plan goes up to 7 and then down to 0: the current plan already
+    breaks R4 for all three. Before the fix, R4 checked the whole plan, so every
+    candidate failed, appending at the end included.
+    """
+    allocator = ETDAllocator(make_config({"max_persons": 4}))
+    model = allocator.models["E1"]
+    model.floor, model.time_s, model.onboard, model.reported = 5, 100.0, 2, True
+    model.stops = [Stop(7), Stop(0), Stop(4, dropoffs=["R46"]),
+                   Stop(16, dropoffs=["R86", "R104"])]
+    before = model._carried_away(model.stops)
+    assert before == {"R46", "R86", "R104"}
+
+    response = allocator.allocate(Request("R108", 101.0, 2, 17))
+
+    assert response.elevator_id == "E1"
+    plan = model.stops
+    assert [s.floor for s in plan if "R108" in s.pickups] == [2]
+    assert [s.floor for s in plan if "R108" in s.dropoffs] == [17]
+    assert model._carried_away(plan) <= before  # nobody new is carried away
+
+
+def test_r5_counts_only_an_excess_the_new_passenger_creates():
+    model = ETDAllocator(make_config({"max_persons": 4})).models["E1"]
+    model.onboard = 6  # out of step: already above max_persons
+    plan = [Stop(3, pickups=["N"]), Stop(5, dropoffs=["N"])]
+    assert not model.is_full_at(plan, "N")
+    model.onboard = 4  # exactly full: the new passenger would make it 5
+    assert model.is_full_at(plan, "N")
+
+
+def test_fallback_appends_when_no_insertion_is_valid(after_r1):
+    # At 23.00 E1's doors at 7 have been open since 22.22. R2 waits at 7 for floor 3:
+    # boarding at that stop would be before the call (R2), so every insertion is invalid.
+    model = after_r1.models["E1"]
+    r2 = Request("R2", 23.0, 7, 3)
+    model.advance(23.0)
+    assert model.best_insertion(r2) == (INF, None)
+
+    assert after_r1.allocate(r2).elevator_id == "E1"
+    # The doors open again at 7: R1 leaves at 25.92, R2 boards at 27.92.
+    assert [(s.floor, s.pickups, s.dropoffs) for s in model.stops] == [
+        (7, [], ["R1"]), (7, ["R2"], []), (3, [], ["R2"]),
+    ]
+    pickups, _ = model.event_times(model.stops, 23.0)
+    assert pickups["R2"] == pytest.approx(27.92, abs=0.005)
+
+
+def test_two_stops_at_one_floor_stay_apart(after_r1):
+    after_r1.allocate(Request("R2", 23.0, 7, 3))
+    after_r1.allocate(Request("R3", 23.5, 3, 0))
+    assert floors(after_r1.models["E1"])[:2] == [7, 7]
+
+
+def test_routing_policy_matches_the_allocator(after_r1):
+    # The plan the simulator gets from the policy is the plan the allocator committed.
+    mirror = ETDAllocator(load_config(EXAMPLE))
+    mirror.allocate(Request("R1", 3.10, 0, 7))
+    model = mirror.models["E1"]
+    r2 = Request("R2", 23.0, 7, 3)  # needs the fallback
+    model.advance(23.0)
+    plan = after_r1.routing_policy().route(model, r2)
+    after_r1.allocate(r2)
+    shape = lambda stops: [(s.floor, s.pickups, s.dropoffs) for s in stops]
+    assert shape(plan) == shape(after_r1.models["E1"].stops)
+
+
 # ---- interface and MicroPython rules ----
 
 def test_interface_methods_are_not_implemented():
@@ -254,6 +354,10 @@ def test_interface_methods_are_not_implemented():
         Allocator().allocate(Request("R1", 0.0, 0, 1))
     with pytest.raises(NotImplementedError):
         Allocator().update(ElevatorState("E1", 0.0, 0, []))
+    with pytest.raises(NotImplementedError):
+        Allocator().routing_policy()
+    with pytest.raises(NotImplementedError):
+        RoutingPolicy().route(None, Request("R1", 0.0, 0, 1))
 
 
 MICROPYTHON_FILES = sorted((ROOT / "src" / "algorithm").glob("*.py")) + [

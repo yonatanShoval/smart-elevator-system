@@ -36,10 +36,13 @@ def _merge_adjacent(plan, new_id):
     """Merge neighbouring stops at the same floor: one door cycle instead of two.
 
     In a merged stop, passengers already assigned stay before the new one.
+    Only a stop created for new_id is merged into its neighbour: two existing
+    stops at the same floor (from append_plan, doors opening again) stay apart.
     """
     merged = []
     for stop in plan:
-        if merged and merged[-1].floor == stop.floor:
+        if merged and merged[-1].floor == stop.floor and (
+                _only(merged[-1], new_id) or _only(stop, new_id)):
             merged[-1].pickups.extend(stop.pickups)
             merged[-1].dropoffs.extend(stop.dropoffs)
         else:
@@ -48,6 +51,11 @@ def _merge_adjacent(plan, new_id):
         stop.pickups = _new_last(stop.pickups, new_id)
         stop.dropoffs = _new_last(stop.dropoffs, new_id)
     return merged
+
+
+def _only(stop, request_id):
+    """True for a stop created for request_id: it holds that request and nothing else."""
+    return stop.pickups + stop.dropoffs == [request_id]
 
 
 def _new_last(request_ids, new_id):
@@ -63,9 +71,15 @@ class ElevatorModel:
     stops   -- planned stops, in order
     onboard -- passengers inside
     full    -- a report showed load_kg >= max_weight_kg; cleared by the next report
+    reported -- at least one state report has arrived for this elevator
 
     Movement is derived, not stored: the elevator has started its plan when
     stops is not empty and time_s < now (see started()).
+
+    Once reports arrive, only a report removes a stop: a report is sent when a
+    stop really ends, so a prediction never deletes a stop (and its passengers)
+    that the elevator has not served. Before the first report, stops are removed
+    by prediction, so the model still moves on when nobody reports.
     """
 
     def __init__(self, spec):
@@ -75,6 +89,7 @@ class ElevatorModel:
         self.stops = []
         self.onboard = 0
         self.full = False
+        self.reported = False
 
     # ---- state over time ----
 
@@ -83,11 +98,13 @@ class ElevatorModel:
         return bool(self.stops) and self.time_s < now
 
     def advance(self, now):
-        """Remove the stops predicted to be done by now, and move floor and time_s on.
+        """Bring the model to now.
 
+        Before the first report: remove the stops predicted to be done by now,
+        and move floor, time_s and onboard on. After it: remove nothing; reports do.
         An idle elevator is free to leave at now, so time_s becomes at least now.
         """
-        while self.stops:
+        while self.stops and not self.reported:
             stop = self.stops[0]
             opened = self.time_s + self.spec.travel_time(self.floor, stop.floor) + self.spec.door_open_s
             departs = opened + self._dwell_after_open(stop)
@@ -119,6 +136,7 @@ class ElevatorModel:
         self.time_s = state.time_s
         self.stops = remaining
         self.full = state.load_kg is not None and state.load_kg >= self.spec.max_weight_kg
+        self.reported = True
 
     def _match_queue(self, queue):
         matched = [None] * len(queue)
@@ -154,18 +172,25 @@ class ElevatorModel:
         """Predicted PICKUP and DROPOFF times (doors open) of every request in a plan.
 
         Returns two dicts, request id -> time.
+
+        An elevator that has started cannot leave its first stop before now: if
+        the predicted departure has passed, the stop has not been reported as
+        ended yet, so the elevator is still there.
         """
         pickups = {}
         dropoffs = {}
         t = self._start(now)
         f = self.floor
-        for stop in stops:
+        started = self.started(now)
+        for k, stop in enumerate(stops):
             opened = t + self.spec.travel_time(f, stop.floor) + self.spec.door_open_s
             for request_id in stop.pickups:
                 pickups[request_id] = opened
             for request_id in stop.dropoffs:
                 dropoffs[request_id] = opened
             t = opened + self._dwell_after_open(stop)
+            if k == 0 and started:
+                t = max(t, now)
             f = stop.floor
         return pickups, dropoffs
 
@@ -176,7 +201,12 @@ class ElevatorModel:
     # ---- validity (allocation_method.md section 4) ----
 
     def is_full_at(self, stops, request_id):
-        """True if max_persons is exceeded while request_id is inside (rule R5)."""
+        """Rule R5: True if request_id's boarding makes the elevator exceed max_persons.
+
+        Only an excess the new passenger creates counts: where the others alone
+        already exceed max_persons (the model is out of step with reality), that
+        problem was there before and does not reject the plan.
+        """
         count = self.onboard
         inside = False
         for stop in stops:
@@ -186,7 +216,7 @@ class ElevatorModel:
             count += len(stop.pickups)
             if request_id in stop.pickups:
                 inside = True
-            if inside and count > self.spec.max_persons:
+            if inside and count - 1 <= self.spec.max_persons < count:
                 return True
         return False
 
@@ -237,8 +267,12 @@ class ElevatorModel:
         direction = _sign(target - self.floor)
         return (plan[0].floor - nearest) * direction >= 0
 
-    def _direction_consistent(self, plan):
-        """Rule R4: while a passenger is inside, move only toward their destination."""
+    def _carried_away(self, plan):
+        """Request ids that the plan moves away from (or past) their destination while inside.
+
+        Rule R4 compares this set before and after an insertion.
+        """
+        away = set()
         destination = {}
         picked_up = set()
         for stop in plan:
@@ -254,20 +288,26 @@ class ElevatorModel:
                 for request_id in inside:
                     d = destination[request_id]
                     if (g - f) * (d - f) <= 0 or abs(g - f) > abs(d - f):
-                        return False
+                        away.add(request_id)
             inside.difference_update(stop.dropoffs)
             inside.update(stop.pickups)
             f = g
-        return True
+        return away
 
-    def _valid(self, plan, request, now):
-        """Rules R2 - R5. R1 (eligibility) is checked by the allocator; R6 by construction."""
+    def _valid(self, plan, request, now, away_before):
+        """Rules R2 - R5. R1 (eligibility) is checked by the allocator; R6 by construction.
+
+        Every rule checks only what the insertion changes, so a problem already
+        in the current plan never rejects every candidate.
+        away_before is _carried_away(self.stops).
+        """
         if not self._first_stop_allowed(plan, now):  # R3
             return False
         pickups, _ = self.event_times(plan, now)
         if pickups[request.request_id] < request.time_s:  # R2
             return False
-        if not self._direction_consistent(plan):  # R4
+        # R4: nobody, the new passenger included, is carried away who was not before.
+        if not self._carried_away(plan) <= away_before:
             return False
         return not self.is_full_at(plan, request.request_id)  # R5
 
@@ -305,14 +345,37 @@ class ElevatorModel:
         """
         if self.full and not ignore_full:
             return INF, None
+        away_before = self._carried_away(self.stops)
         best_cost, best_plan = INF, None
         for _, _, plan in self.candidates(request):
-            if not self._valid(plan, request, request.time_s):
+            if not self._valid(plan, request, request.time_s, away_before):
                 continue
             cost = self.marginal_cost(plan, request)
             if cost < best_cost - EPS:
                 best_cost, best_plan = cost, plan
         return best_cost, best_plan
+
+    def append_plan(self, request):
+        """The fallback plan: the pickup and the dropoff after every existing stop.
+
+        Always possible: no existing stop moves (R3, R4 and R6 hold for everyone
+        already planned), and the new passenger rides straight from src to dst.
+        If merging the pickup into the last stop would board the passenger before
+        the request (its doors already opened), the pickup is a new stop at the
+        same floor: the doors open again.
+        """
+        stops = [s.copy() for s in self.stops]
+        pickup = Stop(request.src, pickups=[request.request_id])
+        dropoff = Stop(request.dst, dropoffs=[request.request_id])
+        merged = _merge_adjacent(stops + [pickup, dropoff], request.request_id)
+        if self.event_times(merged, request.time_s)[0][request.request_id] >= request.time_s:
+            return merged
+        return [s.copy() for s in self.stops] + [pickup, dropoff]
+
+    def fallback(self, request):
+        """(cost, plan) of append_plan. Call advance(request.time_s) first."""
+        plan = self.append_plan(request)
+        return self.marginal_cost(plan, request), plan
 
     def plan_with(self, request):
         """The best plan with the request inserted, or None. Does not change the model."""
