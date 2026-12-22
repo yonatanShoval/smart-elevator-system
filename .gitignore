@@ -223,3 +223,13 @@ __marimo__/
 .streamlit/secrets.toml
 CLAUDE.md
 docs/assignment.md
+
+# Kenney "Toon Characters" pack: commit only the sprites the GUI uses
+# (the 4 human characters, poses idle and walk0..walk7) and the license.
+/assets/kenney_toon_characters_1/**
+!/assets/kenney_toon_characters_1/**/
+!/assets/kenney_toon_characters_1/License.txt
+!/assets/kenney_toon_characters_1/*/PNG/Poses/character_*_idle.png
+!/assets/kenney_toon_characters_1/*/PNG/Poses/character_*_walk[0-7].png
+/assets/kenney_toon_characters_1/Robot/
+/assets/kenney_toon_characters_1/Zombie/

@@ -568,13 +568,114 @@ The link is never guessed from the shape of an id.
 
 ## 8. Package `src/gui`
 
+PC only; uses `pygame-ce` (only APIs that also exist in `pygame`).
+pygame is imported only inside `src/gui`, and only by the drawing modules,
+so the simulator, the allocators and all non-GUI tests run without it.
+
+Approach: record, then replay.
+`Simulator.run()` takes well under a second, so the view records the whole run as an observer,
+then plays the recording on its own clock. Nothing in `src/simulator` knows about the GUI.
+Every frame is a pure function of the simulated time `t`, so the animation is the same at every speed and on every run.
+
+| Module | Contents | pygame |
+|---|---|---|
+| `constants.py` | Colors, sizes, fonts, named thresholds | No |
+| `trace.py` | `MotionTrace`, `TraceRecorder`, `build_replay_traces` | No |
+| `view_model.py` | `ViewModel`, `Frame`: what is visible at `t` | No |
+| `layout.py` | `BuildingLayout`, `landing_doors`: geometry from the configuration | No |
+| `view.py` | `SimulationView`, `run_live`, `check_replay_inputs` | Only when drawing |
+| `draw_building.py`, `draw_elevator.py`, `draw_people.py`, `hud.py`, `text.py`, `sprites.py` | Drawing | Yes |
+| `app.py`, `__main__.py` | Window, clock, keys; command line | Yes |
+
 ### 8.1 `SimulationView(SimulationListener)`
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `__init__(building)` | `Building` | – | Draws floors and elevator shafts |
-| `on_event(event, snapshot)` | `Event`, list of `ElevatorState` | None | Updates the display |
-| `replay(rows)` | list of `OutputRow` | None | Replays a finished run from `output.csv` |
+| `__init__(building, algorithm="replay")` | `Building`, str | – | One building on screen; its name and color come from the algorithm |
+| `on_event(event, snapshot)` | `Event`, list of `ElevatorState` | None | Hands the event to its `TraceRecorder` |
+| `finish(rows, reissued)` | list of `OutputRow`, dict | None | After `Simulator.run`: builds the `ViewModel` from the recording |
+| `replay(rows)` | list of `OutputRow` | int | Builds the `ViewModel` from `output.csv` rows alone; returns the timing conflicts |
+| `frame(t)` | float | `Frame` | What to draw at `t` |
+
+`run_live(config, requests, algorithm)` runs a `Simulator` with a `SimulationView` as its listener and returns the finished view.
+
+### 8.2 `MotionTrace`, `TraceRecorder(SimulationListener)`, `build_replay_traces`
+
+A `MotionTrace` is one elevator's history as segments:
+
+| Segment | Attributes | Position |
+|---|---|---|
+| `Move` | `from_floor`, `t_depart`, `targets` (time, floor), `t_end` | `from + direction * spec.motion_at(distance, t - t_depart)`; a retarget keeps `t_depart`, as `ElevatorSim._retarget` does |
+| `DoorStop` | `floor`, `t_arrive`, `t_opened`, `t_close_start`, `t_closed` | At `floor`; doors open over `door_open_s`, close over `door_close_s`, eased |
+
+Between segments the elevator is idle, doors closed.
+Queries: `position(t)`, `display_floor(t)` (last floor passed, as `ElevatorState.floor`), `direction(t)`, `moving(t)`, `openness(t)`, `find_stop(floor, t)`.
+
+`TraceRecorder` builds the traces from events and the contract fields of the snapshots only:
+
+| Input | Effect |
+|---|---|
+| Stopped elevator, `queue` not empty | Departs to `queue[0]` |
+| Moving elevator, `queue[0]` changed | Retarget |
+| `ELEVATOR_ARRIVAL` | Arrives at the snapshot's `floor` |
+| `DOORS_OPENED`, `DOORS_CLOSED` | Door times; closing starts `door_close_s` before closed |
+
+So every move the simulator makes is drawn, also one with no `output.csv` row (step 8.7, parking).
+
+`build_replay_traces(building, rows)` returns `(traces, conflicts)`.
+Each elevator's stops are the distinct `(time, floor)` of its `PICKUP` and `DROPOFF` rows.
+Working backwards from each door opening with the configuration's motion model:
+arrival = opened − `door_open_s`, departure = arrival − `travel_time`.
+A file made with another motion model can need a departure before the previous doors opened:
+it is clamped, counted, printed, and shown in the top bar. A row for an unknown elevator, or a floor the elevator does not serve, is a `ValueError`.
+
+### 8.3 `ViewModel`
+
+| Method | Parameters | Returns | Description |
+|---|---|---|---|
+| `__init__(building, traces, rows, reissued, event_times)` | – | – | `reissued=None` when links are unknown (an `output.csv` file) |
+| `frame(t)` | float | `Frame` | Elevators, waiting and walking passengers, keypads, delivered and mean times so far |
+| `final_metrics()` | – | dict | `Metrics.compute(rows, reissued)` |
+| `next_event_after(t)` | float | float or None | For stepping one event when paused |
+
+Every visible detail maps to the model:
+
+| Detail | Source |
+|---|---|
+| Car position, pulley angle, counterweight | `MotionTrace.position`; pulley angle = position × `PULLEY_RAD_PER_FLOOR`; counterweight fraction = 1 − car fraction |
+| Floor display | `display_floor(t)` and direction |
+| Car and landing doors | `openness(t)`; landing doors are drawn only on floors the elevator serves (`landing_doors`) |
+| Persons in the car | Rows with `PICKUP ≤ t < DROPOFF`; equals the snapshot's `persons` at every event (tested) |
+| Keypad screen | The latest `ASSIGN` at that floor, for `KEYPAD_SHOW_S` |
+| Walking in and out | Inside the stop's real boarding window (doors open to start of closing), split equally between passengers leaving (first) and boarding |
+| Delivered | `DROPOFF` rows with time ≤ `t` |
+
+Named thresholds (`constants.py`): bubble amber from `WAIT_AMBER_S` = 30 s, red from `WAIT_RED_S` = 60 s;
+simplified drawing below `LOD_FLOOR_PX` = 40 px per floor (no mirror, handrail or highlight stripes;
+floor displays only at the lobby and at the car's current floor); scrolling below `MIN_FLOOR_PX` = 22 px.
+A standing person is `PERSON_FLOOR_FRACTION` = 0.7 of the floor height; no text is smaller than `FONT_MIN` = 12 px.
+
+### 8.4 Window, zoom and controls (`app.py`, `layout.py`)
+
+| Feature | Behaviour |
+|---|---|
+| Window size | `fit_window`: 90% of the screen's width and height after the taskbar, never larger than the screen; `--width` / `--height` override |
+| Zoom | Z / X or Ctrl + wheel: floor height × or ÷ 1.25, from the fit (zoom 1) up to 8×; the floor in the middle stays in place |
+| Scroll | Wheel; Shift + wheel sideways. Many elevators shrink the shafts to `SHAFT_MIN_W`, then the building scrolls sideways |
+| Race mode | All buildings share one zoom and one scroll |
+| Start | The lobby floor (from the configuration) is centered in view |
+| Follow (F) | Scrolls smoothly towards the mean floor of moving cars (weighted by riders) and waiting people; scrolling by hand turns it off |
+| Buttons | Bottom bar, never over a building: Pause/Play, Slower, Faster, Step (when paused), Restart; the speed label |
+| Speeds | x0.1, x0.25, x0.5, x1, x2, x4, x8, x16; starting speed x1 with `--demo`, x4 otherwise |
+
+The demo building (`config/demo.config.json`, `data/requests_demo.csv`, `--demo`) is for visualization only;
+all metrics and conclusions use `config/example.config.json`.
+
+### 8.5 Sprites
+
+Kenney "Toon Characters" (CC0), the 4 human characters, poses `idle` and `walk0..walk7` from `PNG/Poses`.
+A passenger's character is `sum(bytes(request_id)) mod 4`, the same in every replay.
+Images are loaded and scaled once; a missing file is drawn as a vector person.
 
 ---
 

@@ -1,2 +1,4 @@
 jsonschema>=4.26
 pytest>=9.2
+# GUI only (python -m src.gui); everything else runs without it.
+pygame-ce>=2.5.8
