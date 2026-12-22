@@ -78,6 +78,22 @@ full-car events, and the computation time of each allocation (mean and max, in m
 | `fcfs` | First come, first served: one passenger at a time, in request order |
 | `scan` | One-way sweep, in its LOOK version (reverses at the last stop, not at the end of the building) |
 
+## Output format
+
+`output.csv` has the columns of `requests.csv` plus `elevator_id`, `event` and `floor`.
+Each request has an `ASSIGN` row (the allocation), a `PICKUP` row and a `DROPOFF` row;
+the rows with the same elevator, floor and time form one stop.
+
+```csv
+request_id,time_s,src,dst,elevator_id,event,floor
+R3,38.78,0,1,E1,ASSIGN,0
+R3,78.30,0,1,E1,PICKUP,0
+R3,88.36,0,1,E1,DROPOFF,1
+```
+
+How this meets Task 10, the writing and reading rules, the known limitation (a parking stop has no row)
+and the tests: [`docs/output_format.md`](docs/output_format.md).
+
 ## Compare the allocators
 
 On one requests file:
