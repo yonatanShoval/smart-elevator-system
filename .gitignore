@@ -224,6 +224,9 @@ __marimo__/
 CLAUDE.md
 docs/assignment.md
 
+# WiFi credentials of the ESP32; only esp32/secrets.example.py is committed
+esp32/secrets.py
+
 # Kenney "Toon Characters" pack: commit only the sprites the GUI uses
 # (the 4 human characters, poses idle and walk0..walk7) and the license.
 /assets/kenney_toon_characters_1/**

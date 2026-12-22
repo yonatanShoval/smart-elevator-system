@@ -357,43 +357,116 @@ Both raise `ValueError` for a request no elevator can serve, as `ETDAllocator` d
 
 ## 4. Package `src/comm` – Communication
 
-### 4.1 `Transport` – interface
+PC only. Transport decided in Task 11: WiFi, TCP. The ESP32 is the server and the PC
+connects to it as a client, so the PC needs no inbound firewall rule.
+Only contract messages cross the link, one JSON object per line, with no extra keys.
+
+### 4.1 `Transport` – interface (`src/comm/transport.py`)
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
 | `send(message)` | dict | None | Sends one JSON object, terminated by a newline |
-| `receive(timeout_s)` | float | dict | Receives one JSON object; raises `TimeoutError` |
+| `receive(timeout_s)` | float | dict | Receives one JSON object; raises `CommTimeoutError` |
 | `close()` | – | None | Closes the connection |
 
-Implementations: `WifiTransport` or `BleTransport`, chosen in Task 11.
+Implementation: `WifiTransport(host, port, timeout_s=5.0)`, a TCP client.
 
-### 4.2 `RemoteAllocator(Allocator)`
+| Detail | Decision |
+|---|---|
+| Host and port | From the command line only (`--host`, `--port`); no IP in the code |
+| Connect | `socket.create_connection` with `timeout_s`; on failure `CommError` names `host:port` and the network rules (2.4 GHz, device-to-device traffic allowed) |
+| `TCP_NODELAY` | On. Otherwise a small `ElevatorState` followed by a `Request` waits for the ESP32's delayed ACK (Nagle's algorithm), up to about 200 ms per allocation |
+| Framing | A receive buffer: a message split over several `recv` calls is joined, several messages in one `recv` are split. A line over `MAX_LINE_BYTES` (64 KiB) is an error |
+| Errors | `CommError(OSError)`: connection refused or lost, closed by the ESP32, not JSON, not a JSON object. `CommTimeoutError(CommError, TimeoutError)`: no full message in `timeout_s` |
+
+### 4.2 `RemoteAllocator(Allocator)` (`src/comm/remote_allocator.py`)
+
+The Proxy of the allocator on the ESP32: the same `Allocator` interface as `ETDAllocator`,
+so the simulator does not know whether the allocator is local or remote.
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `__init__(transport, config)` | `Transport`, dict | – | Sends the configuration once, before any request (contract §4) |
-| `allocate(request)` | `Request` | `Response` | Sends the request, waits for the response, checks that `request_id` matches |
-| `update(state)` | `ElevatorState` | None | Sends the state report |
+| `__init__(transport, config_data, timeout_s=5.0)` | `Transport`, dict, float | – | Sends the configuration once, before any request (contract §4). `config_data` is the file's own content (`io.load_config_data`), checked against the schema and the contract rules before it is sent |
+| `allocate(request)` | `Request` | `Response` | Sends the request, waits up to `timeout_s` for the response, and checks it: exact keys, string values, the same `request_id`, a known elevator that serves `src` and `dst` (contract §13, rule 8). Records the round-trip time |
+| `update(state)` | `ElevatorState` | None | Sends the state report; the contract has no answer to it |
 | `routing_policy()` | – | `RoutingPolicy` | `BestInsertionRouting()`: the ESP32 runs ETD, so the simulator runs the same insertion locally |
+| `close()` | – | None | Closes the transport |
+
+| Attribute | Type | Description |
+|---|---|---|
+| `round_trip_times_s` | list of float | Per `allocate`: seconds from sending the `Request` to receiving its `Response` (`time.perf_counter`), network included |
+
+Every failure raises `CommError`; there is no fallback to a local allocator.
+The command line prints the error and exits with code 1, and no `output.csv` is written.
 
 ---
 
 ## 5. Folder `esp32` – Firmware
 
-### 5.1 `AllocatorServer`
+MicroPython on the ESP32, running the unchanged `src/models` (`config.py`, `messages.py`)
+and `src/algorithm`. The same server code runs under CPython on the PC as the fake ESP.
+
+| File | On the board | Contents |
+|---|---|---|
+| `server.py` | Yes | `AllocatorServer`, `LineReader`, message checks |
+| `compat.py` | Yes | The only place that asks which interpreter runs: `ticks_us`, `ticks_diff`, `is_timeout`, `float_bits`, `free_memory` |
+| `timing.py` | Yes | `AllocationStats`: allocation times on the board and the `ALLOC SUMMARY` line |
+| `wifi.py` | Yes | `connect(ssid, password)`: station mode, prints the IP, never the password |
+| `main.py` | Yes, as `/main.py` | Boot program: reads `secrets.py`, joins WiFi, prints the command for the PC, serves |
+| `secrets.example.py` | Template | WiFi name, password and port; the real `secrets.py` is git-ignored |
+| `fake_esp.py` | No (PC only) | Runs `AllocatorServer` on `127.0.0.1` |
+
+On the board, these files sit in the root of the flash next to `src/`, and they import
+each other without a package name (`import compat`). The MicroPython firmware has a built-in
+module named `esp32`, so the folder cannot be imported as a package of that name.
+
+### 5.1 `AllocatorServer` (`esp32/server.py`)
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `__init__(transport)` | `Transport` | – | – |
-| `serve_forever()` | – | – | Receives messages and dispatches them |
+| `__init__(host, port, log, verbose, remind_s, advertise)` | str, int, function, bool, float, str | – | `port=0` picks a free port (fake ESP, tests); `log` is `print` (USB serial on the board); `remind_s` repeats the address while no PC is connected |
+| `handle(message)` | dict | dict or None | Dispatches one decoded message (table below); raises `ProtocolError` if it is invalid |
+| `serve_client(conn, peer)` | socket, address | None | Reads lines until the PC disconnects or breaks the protocol, then logs the `ALLOC SUMMARY` line and resets |
+| `serve_forever(max_clients=None)` | int or None | None | Listens and serves one PC after another |
 
 The contract has no message-type field, so messages are recognized by their keys:
 
 | Keys present | Message | Action |
 |---|---|---|
-| `seed`, `building` | Configuration | Create `ETDAllocator(config)` |
-| `src`, `dst` | `Request` | Call `allocate`, send the `Response` |
-| `queue` | `ElevatorState` | Call `update` |
+| `seed` or `building` | Configuration | Exactly the keys `seed` and `building`; `SimulationConfig.from_json` (contract rules); create `ETDAllocator(config)`. Only once per connection |
+| `queue` | `ElevatorState` | Check keys and types; call `update` |
+| `src` or `dst` | `Request` | Check keys and types; call `allocate`, measured with `ticks_us`; send the `Response` |
+
+A message before the configuration, a second configuration, unknown keys, wrong types,
+a line that is not JSON, or an error of the allocator is never ignored:
+the server logs `ERROR ...` and closes the connection, so the PC fails loudly.
+Then it waits for the next PC, which must send a configuration again.
+The full schema check of the configuration is done on the PC before sending (`io.load_config_data`);
+the board has no `jsonschema`.
+
+### 5.2 Log lines (USB serial on the board, stdout in the fake ESP)
+
+```
+WIFI OK ssid=MyPhone ip=172.20.10.4
+READY on the PC run: python -m src.simulator run --allocator remote --host 172.20.10.4 --port 5050
+LISTENING 172.20.10.4:5050 platform=micropython float=32-bit free_mem=...
+CLIENT connected from ('172.20.10.2', 52731)
+CONFIG building=Ariel Tower elevators=2 seed=42
+CLIENT disconnected
+ALLOC SUMMARY count=58 mean_ms=... p95_ms=... max_ms=...
+```
+
+The allocation time on the board is not sent to the PC, because the contract has no key for it.
+The PC measures the full round trip itself (`RemoteAllocator.round_trip_times_s`).
+
+### 5.3 Known platform difference: 32-bit float
+
+The usual MicroPython firmware for the ESP32 uses single-precision (32-bit) floats; CPython uses 64-bit.
+The board prints which one it has (`float=32-bit` in the `LISTENING` line).
+ETD compares costs in seconds, so in a near-tie the board can choose another elevator than the PC.
+Decision (Task 11): the fake ESP (64-bit, the same code) must give a byte-identical `output.csv`;
+on the real board the share of equal `ASSIGN` rows is measured and reported, not required to be 100%.
+The run stays valid either way: the simulator checks every `Response` and moves the elevator by its own copy of the plan (§7.3).
 
 ---
 
@@ -583,6 +656,7 @@ The link is never guessed from the shape of an id.
 | `compare --requests F` | Every allocator on the same file; writes `output_<allocator>.csv` and `comparison.md` in `--out-dir` |
 | `compare --seeds N [--duration --rate --profile]` | For seeds `config.seed` to `config.seed + N - 1`: generates `requests_seed<s>.csv`, runs every allocator with that seed. The table shows the mean over the seeds, and the number of wins: runs where the allocator had the lowest mean total time (a tie counts for each) |
 | `metrics O` | The metrics of any `output.csv`, without re-request links |
+| `run --allocator remote --host H [--port 5050] [--timeout 5]` | The same run with ETD on the ESP32 (or the fake ESP) through `RemoteAllocator` (§4). After the metrics it prints the round-trip time on the PC (count, mean, p95, max). `remote` is not part of `compare` |
 
 `run` and `compare` take `--parking on|off` (§7.8); the default is `off`, so earlier results are reproduced exactly.
 

@@ -5,6 +5,7 @@ Examples:
     python -m src.simulator compare --requests data/requests_up_peak.csv
     python -m src.simulator compare --seeds 5 --profile up_peak
     python -m src.simulator metrics data/output_etd.csv
+    python -m src.simulator run --allocator remote --host 172.20.10.4 --port 5050
 """
 
 import argparse
@@ -13,13 +14,20 @@ from pathlib import Path
 
 from src.algorithm.baselines import FCFSAllocator, ScanAllocator
 from src.algorithm.etd import ETDAllocator
+from src.comm.remote_allocator import RemoteAllocator
+from src.comm.transport import WifiTransport
 from src.generator.request_generator import PROFILES, RequestGenerator
 from src.models.config import ConfigError, SimulationConfig
-from src.models.io import load_config, read_output_csv, read_requests_csv, write_output_csv
-from src.simulator.metrics import Metrics
+from src.models.io import (
+    load_config, load_config_data, read_output_csv, read_requests_csv, write_output_csv,
+)
+from src.simulator.metrics import Metrics, summary
 from src.simulator.simulator import Simulator
 
+# The local allocators; compare runs each of them. "remote" (run only) is the ETD on the ESP32.
 ALLOCATORS = {"etd": ETDAllocator, "fcfs": FCFSAllocator, "scan": ScanAllocator}
+REMOTE = "remote"
+DEFAULT_PORT = 5050  # the same as esp32/server.py
 
 # Wins: the allocator with the lowest mean total time; within this margin it is a tie.
 TIE_S = 1e-9
@@ -52,11 +60,19 @@ def build_parser():
     _add_config(run)
     run.add_argument("--requests", default="data/requests.csv",
                      help="requests file (default: %(default)s)")
-    run.add_argument("--allocator", choices=sorted(ALLOCATORS), default="etd",
-                     help="allocation method (default: %(default)s)")
+    run.add_argument("--allocator", choices=sorted(ALLOCATORS) + [REMOTE], default="etd",
+                     help="allocation method; remote: ETD on the ESP32 (or the fake ESP) "
+                          "over TCP (default: %(default)s)")
     run.add_argument("--out", default="data/output.csv",
                      help="output file, overwritten if it exists (default: %(default)s)")
     _add_parking(run)
+    run.add_argument("--host", help="with --allocator remote: the IP the ESP printed "
+                                    "(127.0.0.1 for the fake ESP)")
+    run.add_argument("--port", type=int, default=DEFAULT_PORT,
+                     help="with --allocator remote: TCP port (default: %(default)s)")
+    run.add_argument("--timeout", type=float, default=5.0,
+                     help="with --allocator remote: seconds to wait for the connection "
+                          "and for each Response (default: %(default)s)")
 
     compare = commands.add_parser("compare", help="run every allocator on the same requests")
     _add_config(compare)
@@ -96,6 +112,14 @@ def main(argv=None):
     """Run the command. Returns the exit code: 0 on success, 1 on an error."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "run" and args.allocator == REMOTE:
+        if not args.host:
+            parser.error("--allocator remote needs --host (the IP the ESP printed, "
+                         "or 127.0.0.1 for the fake ESP)")
+        if not 0 < args.port < 65536:
+            parser.error("--port must be between 1 and 65535")
+        if not args.timeout > 0:
+            parser.error("--timeout must be positive")
     if args.command == "compare":
         if args.seeds is not None and args.requests is not None:
             parser.error("use either --requests or --seeds, not both")
@@ -117,9 +141,42 @@ def main(argv=None):
 # ---- commands ----
 
 def _run(args):
+    if args.allocator == REMOTE:
+        _run_remote(args)
+        return
     config = load_config(args.config)
     requests = read_requests_csv(args.requests)
     metrics = simulate(config, requests, args.allocator, args.out, args.parking == "on")
+    _print_run(args, config, requests, metrics)
+
+
+def _run_remote(args):
+    """The same run, with the allocator on the ESP32 (or the fake ESP) behind RemoteAllocator."""
+    data = load_config_data(args.config)
+    config = SimulationConfig.from_json(data)
+    requests = read_requests_csv(args.requests)
+    transport = WifiTransport(args.host, args.port, args.timeout)
+    try:
+        allocator = RemoteAllocator(transport, data, args.timeout)
+        metrics = simulate(config, requests, REMOTE, args.out, args.parking == "on", allocator)
+    finally:
+        transport.close()
+    _print_run(args, config, requests, metrics)
+    print(round_trip_line(allocator.round_trip_times_s, transport.address))
+    print("Allocation time on the board: the 'ALLOC SUMMARY' line in the ESP log.")
+
+
+def round_trip_line(times_s, address):
+    """One line: count, mean, p95 and max of the round-trip times, in milliseconds."""
+    stats = summary([t * 1000.0 for t in times_s])
+    if not times_s:
+        return "Round trip to {}: no requests".format(address)
+    return ("Round trip to {} (send Request -> receive Response, on the PC): "
+            "count {}, mean {:.3f} ms, p95 {:.3f} ms, max {:.3f} ms".format(
+                address, len(times_s), stats["mean"], stats["p95"], stats["max"]))
+
+
+def _print_run(args, config, requests, metrics):
     print("Wrote {} rows to {} ({}, {} requests, seed {}, parking {})".format(
         3 * metrics["passengers"] + metrics["full_car_events"], args.out,
         args.allocator, len(requests), config.seed, args.parking))
@@ -173,9 +230,14 @@ def _metrics(args):
 
 # ---- helpers ----
 
-def simulate(config, requests, allocator_name, out_path, parking=False):
-    """Run one allocator, write its output.csv, and return its metrics."""
-    sim = Simulator(config, requests, ALLOCATORS[allocator_name](config), parking)
+def simulate(config, requests, allocator_name, out_path, parking=False, allocator=None):
+    """Run one allocator, write its output.csv, and return its metrics.
+
+    allocator: an Allocator object to use instead of ALLOCATORS[allocator_name] (RemoteAllocator).
+    """
+    if allocator is None:
+        allocator = ALLOCATORS[allocator_name](config)
+    sim = Simulator(config, requests, allocator, parking)
     rows = sim.run()
     write_output_csv(out_path, rows)
     return Metrics.compute(rows, sim.reissued, sim.allocation_times_s)

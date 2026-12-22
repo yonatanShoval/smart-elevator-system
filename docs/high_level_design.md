@@ -158,7 +158,7 @@ Advantages over fixed time steps: exact event times, and no wasted computation w
 |---|---|
 | Messages | `Request`, `Response`, `ElevatorState`, exactly as defined in the contract |
 | Encoding | One JSON object per line (JSON Lines) |
-| Transport | BLE or WiFi, to be finalized in Task 11 |
+| Transport | WiFi, TCP (decided in Task 11). The ESP32 is the server; the PC simulator connects to it as a client. Details: `docs/low_level_design.md` §4–§5 |
 
 Example exchange:
 

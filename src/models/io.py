@@ -30,6 +30,15 @@ _EVENT_RANK = {"ASSIGN": 0, "DROPOFF": 1, "PICKUP": 2}
 
 def load_config(path):
     """Load a configuration, checking the schema and then the contract rules."""
+    return SimulationConfig.from_json(load_config_data(path))
+
+
+def load_config_data(path):
+    """The configuration file as a dict, checked against the schema and the contract rules.
+
+    This is the message RemoteAllocator sends once to the ESP32 (contract section 4):
+    the file's own content, so the ESP32 receives exactly what the PC loaded.
+    """
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
@@ -37,7 +46,8 @@ def load_config(path):
     error = best_match(_CONFIG_VALIDATOR.iter_errors(data))
     if error is not None:
         raise ConfigError("{}: {}: {}".format(path, error.json_path, error.message))
-    return SimulationConfig.from_json(data)
+    SimulationConfig.from_json(data)  # contract rules (section 13)
+    return data
 
 
 def request_order(request):
