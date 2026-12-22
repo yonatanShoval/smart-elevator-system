@@ -8,6 +8,7 @@ from tests.test_external_fixtures import EXTERNAL
 from tests.test_simulator import DATA, EXAMPLE
 
 
+@pytest.mark.slow
 def test_run_writes_a_valid_output_and_prints_the_metrics(tmp_path, capsys):
     out = tmp_path / "output.csv"
     assert main(["run", "--config", str(EXAMPLE), "--requests", str(DATA / "requests.csv"),
@@ -19,6 +20,7 @@ def test_run_writes_a_valid_output_and_prints_the_metrics(tmp_path, capsys):
     assert "Alloc max ms" in printed
 
 
+@pytest.mark.slow
 def test_compare_one_file_runs_every_allocator(tmp_path, capsys):
     assert main(["compare", "--config", str(EXAMPLE), "--requests", str(DATA / "requests.csv"),
                  "--out-dir", str(tmp_path)]) == 0
@@ -31,6 +33,7 @@ def test_compare_one_file_runs_every_allocator(tmp_path, capsys):
     assert "Wins" not in text
 
 
+@pytest.mark.slow
 def test_compare_over_seeds_generates_a_file_per_seed_and_counts_wins(tmp_path):
     assert main(["compare", "--config", str(EXAMPLE), "--seeds", "2", "--duration", "120",
                  "--profile", "up_peak", "--out-dir", str(tmp_path)]) == 0
@@ -49,6 +52,7 @@ def test_compare_over_seeds_generates_a_file_per_seed_and_counts_wins(tmp_path):
     assert len(win_cells) == 3 and sum(win_cells) >= 2  # at least one winner per seed
 
 
+@pytest.mark.slow
 def test_same_seeds_give_the_same_files(tmp_path):
     for folder in ("a", "b"):
         assert main(["compare", "--config", str(EXAMPLE), "--seeds", "1", "--duration", "120",

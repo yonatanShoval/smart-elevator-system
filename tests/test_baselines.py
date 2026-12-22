@@ -155,6 +155,7 @@ def test_baselines_reject_requests_no_elevator_can_serve(allocator):
 
 # ---- whole runs with every allocator ----
 
+@pytest.mark.slow
 @pytest.mark.parametrize("allocator", ALLOCATORS, ids=NAMES)
 @pytest.mark.parametrize("name", ["requests", "requests_up_peak", "requests_down_peak"])
 def test_mirror_equals_the_allocator_model_after_every_event(allocator, name):
@@ -178,6 +179,7 @@ def test_mirror_equals_the_allocator_model_after_every_event(allocator, name):
     assert metrics["allocation_ms"]["count"] == len(requests) + len(sim.reissued)
 
 
+@pytest.mark.slow
 def test_scan_full_cars_under_heavy_load_count_from_the_original_request():
     """SCAN ignores capacity: passengers are left behind, request again, and all arrive."""
     data = example_data(std=4.0, max_persons=4)
@@ -195,6 +197,7 @@ def test_scan_full_cars_under_heavy_load_count_from_the_original_request():
     assert events_of(rows, original)["ASSIGN"][0] <= events_of(rows, new)["ASSIGN"][0]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("allocator", ALLOCATORS, ids=NAMES)
 @pytest.mark.parametrize("requests_path, config_path", runs(), ids=[short(r) for r, _ in runs()])
 def test_external_files_run_end_to_end_with_every_allocator(allocator, requests_path, config_path,

@@ -11,9 +11,19 @@ python -m pip install -r requirements.txt
 
 ## Run the tests
 
+Fast tests only (tests that run a full simulation are marked `slow` and skipped):
+
 ```powershell
 python -m pytest tests -q
 ```
+
+All tests, including the slow ones. Run this before every commit:
+
+```powershell
+python -m pytest tests -q --runslow
+```
+
+To see the 10 slowest tests, add `--durations=10`.
 
 ## Generate requests
 

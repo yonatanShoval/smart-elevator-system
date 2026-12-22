@@ -120,6 +120,7 @@ def test_too_close_to_brake_serves_later():
 
 # ---- open item 6: the elevator follows the allocator's plan ----
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name", ["requests", "requests_up_peak", "requests_down_peak"])
 def test_mirror_equals_the_allocator_model_after_every_event(name):
     config = load_config(EXAMPLE)  # boarding std 0.3: random boarding times
@@ -161,6 +162,7 @@ def test_without_randomness_reality_matches_the_estimate():
         assert (real["PICKUP"], real["DROPOFF"]) == estimates[r.request_id]
 
 
+@pytest.mark.slow
 def test_heavy_random_load_completes_and_stays_in_step():
     """Boarding std 4 s, 4 persons, 12 calls a minute: the R108 failure in the simulator."""
     data = example_data(std=4.0, max_persons=4)
@@ -312,6 +314,7 @@ def test_reissued_id_that_already_exists_fails_loudly():
 
 # ---- runs, outputs and the listener ----
 
+@pytest.mark.slow
 def test_full_file_gives_a_valid_output_csv(tmp_path):
     requests = read_requests_csv(DATA / "requests_up_peak.csv")
     sim, rows = simulate(load_config(EXAMPLE), requests)
@@ -321,6 +324,7 @@ def test_full_file_gives_a_valid_output_csv(tmp_path):
     assert sim.reissued == {}
 
 
+@pytest.mark.slow
 def test_same_seed_gives_the_same_output():
     requests = read_requests_csv(DATA / "requests.csv")
     _, first = simulate(load_config(EXAMPLE), requests)
@@ -389,6 +393,7 @@ def test_equal_times_share_one_stop():
     assert events_of(rows, "R1")["DROPOFF"] == events_of(rows, "R2")["DROPOFF"]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("requests_path, config_path", runs(), ids=[short(r) for r, _ in runs()])
 def test_external_files_run_end_to_end(requests_path, config_path, tmp_path):
     requests = read_requests_csv(requests_path)
