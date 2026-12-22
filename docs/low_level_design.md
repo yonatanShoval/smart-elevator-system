@@ -302,7 +302,11 @@ The contract has no message-type field, so messages are recognized by their keys
 | Attribute | Type | Description |
 |---|---|---|
 | `config` | `SimulationConfig` | Building data |
-| `rng` | `random.Random` | Seeded with `config.seed` |
+| `arrival_rng` | `random.Random` | Draws arrival times. Seed derived from `config.seed` |
+| `trip_rng` | `random.Random` | Draws origin and destination. Seed derived from `config.seed` |
+
+The two seeds are drawn from `random.Random(config.seed)`, so the streams are independent and fully reproducible.
+Because the profile uses only `trip_rng`, all profiles with the same seed, duration and rate have the same arrival times.
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|

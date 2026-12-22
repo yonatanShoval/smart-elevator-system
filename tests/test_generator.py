@@ -84,6 +84,17 @@ def test_peak_profile_replaces_mix(data, profile):
     assert shares(requests) == pytest.approx(PEAK_MIX[profile], abs=1.5)
 
 
+def test_all_profiles_have_same_arrival_times(data):
+    runs = {p: generate(data, *LARGE_RUN, profile=p) for p in ("normal", *PEAK_MIX)}
+    times = {p: [(r.request_id, r.time_s) for r in requests] for p, requests in runs.items()}
+    assert times["up_peak"] == times["normal"]
+    assert times["down_peak"] == times["normal"]
+    # Only the trips differ.
+    trips = {p: [(r.src, r.dst) for r in requests] for p, requests in runs.items()}
+    assert trips["up_peak"] != trips["normal"]
+    assert trips["down_peak"] != trips["up_peak"]
+
+
 def test_default_profile_is_normal(data):
     assert as_dicts(generate(data, 600, 6)) == as_dicts(generate(data, 600, 6, profile="normal"))
 

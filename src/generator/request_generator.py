@@ -25,11 +25,20 @@ PROFILES = ("normal",) + tuple(PEAK_MIX)
 
 
 class RequestGenerator:
-    """Generates requests with Poisson arrivals, reproducible from config.seed."""
+    """Generates requests with Poisson arrivals, reproducible from config.seed.
+
+    Arrival times and trips are drawn from two separate random streams, both
+    derived from config.seed. So the profile changes only the trips: with the
+    same seed, duration and rate, every profile has the same arrival times.
+    """
 
     def __init__(self, config):
         self.config = config
-        self.rng = random.Random(config.seed)
+        # Two independent streams. Seeding both with config.seed itself would
+        # give the same number sequence to both, so their seeds are derived.
+        master = random.Random(config.seed)
+        self.arrival_rng = random.Random(master.getrandbits(32))
+        self.trip_rng = random.Random(master.getrandbits(32))
 
     def generate(self, duration_s, arrivals_per_minute, profile="normal"):
         """Return the requests of one run, in requests.csv order.
@@ -47,8 +56,8 @@ class RequestGenerator:
         requests = []
         time_s = self._next_gap(arrivals_per_minute)
         while time_s < duration_s:
-            pairs = self.rng.choices(groups, weights)[0]
-            src, dst = self.rng.choice(pairs)
+            pairs = self.trip_rng.choices(groups, weights)[0]
+            src, dst = self.trip_rng.choice(pairs)
             request_id = "R{}".format(len(requests) + 1)
             requests.append(Request(request_id, round(time_s, TIME_DECIMALS), src, dst))
             time_s += self._next_gap(arrivals_per_minute)
@@ -61,7 +70,7 @@ class RequestGenerator:
 
     def _next_gap(self, arrivals_per_minute):
         """Seconds until the next arrival: exponential, as in a Poisson process."""
-        return self.rng.expovariate(arrivals_per_minute / 60)
+        return self.arrival_rng.expovariate(arrivals_per_minute / 60)
 
     def _trip_groups(self, profile):
         """Return (groups, weights): lists of (src, dst) pairs and their weights."""
