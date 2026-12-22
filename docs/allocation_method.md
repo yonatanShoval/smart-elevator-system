@@ -83,7 +83,7 @@ All pairs `(i, j)` are tried. A candidate is valid only if all the following rul
 |---|---|
 | R1 – Eligibility | The elevator serves both `src` and `dst` |
 | R2 – Pickup after request | Doors open at `src` no earlier than the request time |
-| R3 – No turning back | If `moving`, the first stop must lie strictly ahead of `floor` in the current direction |
+| R3 – Can still stop | If `moving`, the first stop must be a floor the elevator can still brake for (Section 4.1) |
 | R4 – Direction consistency | While any passenger is inside, the elevator only moves toward that passenger's destination |
 | R5 – Capacity | The number of passengers inside never exceeds `max_persons` |
 | R6 – Existing order | Existing stops keep their relative order |
@@ -93,6 +93,34 @@ Together with trying all positions, it produces SCAN-like routes (sweep in one d
 
 Weight: the contract has no per-passenger weight, so capacity is checked by persons.
 If a state report shows `load_kg >= max_weight_kg`, the elevator is treated as full until the next report.
+
+### 4.1 Rule R3 in detail – where a moving elevator can still stop
+
+A moving elevator left `floor` at `time_s` toward `stops[0]`.
+By the motion model, after `tau = now - time_s` seconds it has travelled `x` floors at speed `u`.
+It needs `u*u / (2*acc)` more floors to brake, so the nearest floor it can still stop at is:
+
+```
+can_stop_after = x + u*u / (2*acc)
+nearest        = floor + direction * ceil(can_stop_after)
+```
+
+| Situation | Allowed first stop |
+|---|---|
+| Not yet braking for `stops[0]` | `nearest`, or any floor beyond it in the direction of travel |
+| Braking for `stops[0]` (`can_stop_after` reaches it), or already there | Only `stops[0]` |
+
+Why the timing in Section 3 stays exact:
+the motion profile from `floor` to any allowed stop is the same as the profile actually being followed,
+up to that stop's braking point. So `travel_time(floor, stop)` from `time_s` is still correct.
+
+Example, E1 of Section 8 (left floor 0 at 8.80 toward 7, `v = 0.8`, `acc = 0.3`):
+
+| `now` | Position | Can stop after | Nearest floor | Request 3 → 5 |
+|---|---|---|---|---|
+| 12.00 | 1.49 | 2.56 | 3 | Picked up on the way: plan `3, 5, 7` |
+| 13.00 | 2.29 | 3.36 | 4 | Too close to brake: plan `7, 3, 5` |
+| 14.00 | 3.09 | 4.16 | 5 | Already passed: plan `7, 3, 5` |
 
 ---
 
@@ -194,7 +222,7 @@ which confirms that the timing model matches the contract.
 
 Both elevators serve floors 0 and 12.
 
-**E1:** it left floor 0 at 8.80 and is moving up toward 7 (R3), so it cannot return to 0 first.
+**E1:** it left floor 0 at 8.80 and is moving up toward 7, so by R3 it cannot return to 0 first.
 The best valid plan is `7 -> 0 -> 12`:
 
 ```

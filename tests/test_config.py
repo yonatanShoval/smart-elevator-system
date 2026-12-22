@@ -67,6 +67,26 @@ def test_travel_time_too_short_for_full_speed(building):
     assert e1.travel_time(5, 5) == 0
 
 
+@pytest.mark.parametrize("distance", [1, 7])  # too short for full speed, and long enough
+def test_motion_at_agrees_with_travel_time(building, distance):
+    e1 = building.get_elevator("E1")
+    total = e1.travel_time(0, distance)
+    assert e1.motion_at(distance, 0.0) == (0, 0)
+    assert e1.motion_at(distance, -1.0) == (0, 0)
+    position, speed = e1.motion_at(distance, total)
+    assert position == pytest.approx(distance)
+    assert speed == pytest.approx(0, abs=1e-9)
+    # Halfway in time is halfway in distance: the profile is symmetric.
+    assert e1.motion_at(distance, total / 2)[0] == pytest.approx(distance / 2)
+
+
+def test_motion_at_full_speed_and_braking_distance(building):
+    e1 = building.get_elevator("E1")
+    # Full speed 0.8 after 0.8 / 0.3 = 2.67 s, at 0.8^2 / (2 * 0.3) = 1.07 floors.
+    assert e1.motion_at(7, 4.0) == pytest.approx((1.0667 + 0.8 * (4.0 - 2.6667), 0.8), abs=1e-3)
+    assert e1.braking_distance(0.8) == pytest.approx(1.0667, abs=1e-3)
+
+
 def test_expected_dwell_time(building):
     # 2.0 + 3 * 1.2 + 2.5
     assert building.get_elevator("E1").expected_dwell_time(3) == pytest.approx(8.1)

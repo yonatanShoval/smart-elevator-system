@@ -96,6 +96,34 @@ class ElevatorSpec:
         # Too short to reach full speed: accelerate halfway, then decelerate.
         return 2 * math.sqrt(d / a)
 
+    def motion_at(self, distance, elapsed):
+        """Position and speed on a trip of `distance` floors, `elapsed` seconds after leaving.
+
+        Same motion model as travel_time. Returns (floors travelled, floors per second);
+        before leaving it is (0, 0), after arriving (distance, 0).
+        """
+        v = self.max_speed
+        a = self.acceleration
+        if distance >= v * v / a:
+            peak = v
+            cruise_s = (distance - v * v / a) / v
+        else:
+            peak = math.sqrt(a * distance)
+            cruise_s = 0.0
+        accel_s = peak / a
+        total_s = 2 * accel_s + cruise_s
+        t = min(max(elapsed, 0.0), total_s)
+        if t <= accel_s:
+            return a * t * t / 2, a * t
+        if t <= accel_s + cruise_s:
+            return peak * peak / (2 * a) + peak * (t - accel_s), peak
+        remaining = total_s - t
+        return distance - a * remaining * remaining / 2, a * remaining
+
+    def braking_distance(self, speed):
+        """Floors needed to stop from `speed`, at the constant deceleration."""
+        return speed * speed / (2 * self.acceleration)
+
     def expected_dwell_time(self, n_passengers):
         """Expected seconds of a stop where n passengers board or alight."""
         return self.door_open_s + n_passengers * self.boarding.mean + self.door_close_s

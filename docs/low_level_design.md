@@ -127,6 +127,8 @@ A set of floors, written in the contract either as a range or as an array.
 | `from_json(data)` | dict | `ElevatorSpec` | Class method |
 | `serves(floor)` | int | bool | Whether the elevator stops at this floor |
 | `travel_time(from_floor, to_floor)` | int, int | float | Time between two floors, by the motion model |
+| `motion_at(distance, elapsed)` | float, float | (float, float) | Floors travelled and speed, `elapsed` seconds into a trip of `distance` floors |
+| `braking_distance(speed)` | float | float | Floors needed to stop from `speed` |
 | `expected_dwell_time(n_passengers)` | int | float | `door_open + n * boarding.mean + door_close` |
 
 ### 2.4 `BuildingMetadata`
@@ -222,14 +224,28 @@ What the allocator believes about one elevator.
 | Attribute | Type | Description |
 |---|---|---|
 | `spec` | `ElevatorSpec` | Static data |
-| `floor` | int | Last known floor |
-| `time_s` | float | Time of the last known position |
-| `direction` | `"UP"`, `"DOWN"` or `"IDLE"` | Current travel direction |
+| `floor` | int | Floor the elevator is at, or last departed from |
+| `time_s` | float | Time the elevator is free to leave `floor` (doors closed) |
 | `stops` | list of `Stop` | Planned stops, in order |
 | `onboard` | int | Passengers currently inside |
+| `full` | bool | Set when a report shows `load_kg >= max_weight_kg`; cleared by the next report |
+
+Movement is derived, not stored, so it cannot get out of step with the data:
+
+```
+moving    = stops is not empty and time_s < now
+direction = sign(stops[0].floor - floor)        # when moving
+```
+
+Before planning, the model advances its own prediction to `now`:
+stops whose predicted departure is not after `now` are removed,
+and `floor`, `time_s` and `onboard` are updated from them.
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
+| `advance(now)` | float | None | Removes the stops predicted to be done by `now` |
+| `position(now)` | float | (float, float) | Real position (floor as a float) and speed, by the motion model |
+| `nearest_stop_floor(now)` | float | int or None | Nearest floor the moving elevator can still brake for (rule R3) |
 | `plan_with(request)` | `Request` | list of `Stop` | Tentative stop list with the request inserted, keeping SCAN order. Does not modify the model |
 | `arrival_times(stops, now)` | list of `Stop`, float | dict id → float | Estimated drop-off time of every passenger on the plan |
 | `is_full_at(stops, request_id)` | list of `Stop`, str | bool | Whether capacity would be exceeded at the request's pickup |
@@ -250,7 +266,15 @@ What the allocator believes about one elevator.
 | `update(state)` | `ElevatorState` | None | Calls `sync` on the matching model |
 | `cost(model, request)` | `ElevatorModel`, `Request` | float | New passenger's total time plus added delay to existing passengers. Infinite if capacity is exceeded |
 
-Tie-breaking: equal cost is resolved by the lower elevator id, so results are deterministic.
+Tie-breaking, so results are deterministic:
+
+| Tie | Winner |
+|---|---|
+| Between elevators | The lower elevator id |
+| Between plans of one elevator | The earliest insertion: the smallest `(i, j)` |
+
+An elevator flagged `full` gets no new pickups.
+If every eligible elevator is flagged `full`, the flag is ignored, so every request gets a `Response`.
 
 ---
 
@@ -387,7 +411,7 @@ Behaviour notes:
 |---|---|
 | Request arrival | Calls `allocator.allocate`, records `ASSIGN` |
 | Doors opened | Passengers alight (`DROPOFF`) and board (`PICKUP`); boarding times sampled from `BoardingTime` |
-| After every stop | Sends `allocator.update(elevator.to_state(t))` |
+| Doors finish closing at a stop | Sends `allocator.update(elevator.to_state(t))`: `time_s` = free to leave, `floor` = this stop, `queue` = remaining stops |
 | Elevator full at pickup | The passenger issues a new `Request` with a new id, as defined in the contract |
 
 ### 7.5 `SimulationListener` – interface
