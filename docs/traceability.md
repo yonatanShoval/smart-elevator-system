@@ -1,0 +1,19 @@
+# Requirements Traceability
+
+Each task of the assignment, mapped to the files that prove it is done.
+A row is updated at the end of every task. No task may be skipped; Task 11 (ESP32) included.
+
+| Task | Requirement (short) | Evidence (files and tests) | Status |
+|---|---|---|---|
+| 1 | Construct a repo | `README.md`, `requirements.txt`, `.gitignore`, folder layout in `docs/high_level_design.md` §9 | Done |
+| 2 | Define the optimization problem | `docs/problem_definition.md` | Done |
+| 3 | High-level design (simulation and ESP32) | `docs/high_level_design.md` | Done |
+| 4 | Low-level design: classes, public methods, parameters | `docs/low_level_design.md` | Done |
+| 5 | Design the allocation method | `docs/allocation_method.md`; implemented in `src/algorithm/`; worked example reproduced in `tests/test_etd.py` | Done |
+| 6 | Simulation parameters in JSON | `docs/CONTRACT.md`, `config/elevator-contract.schema.json`, `config/example.config.json`, `src/models/config.py`, `tests/test_config.py` | Done |
+| 7 | Time-based request list (time, src, dst) and auto-generator | `docs/CONTRACT.md` §11, `src/generator/`, `src/models/io.py`, `data/requests*.csv`, `tests/test_generator.py`, `tests/test_generator_cli.py`, `tests/test_io.py` | Done |
+| 8 | Complete simulation with a GUI, testing the allocation method | Allocator: `src/algorithm/`, `tests/test_etd.py`. Interoperability: `tests/fixtures/external/`, `tests/test_external_fixtures.py`. Simulator, metrics, baselines, GUI: pending | In progress |
+| 9 | Testing strategy | – | Pending |
+| 10 | Output in the request-list format plus allocation, a line per stop | `docs/CONTRACT.md` §12, `src/models/messages.py` (`OutputRow`), `src/models/io.py` (`write_output_csv`, `read_output_csv`), `tests/test_io.py`. Produced by the simulator: pending | In progress |
+| 11 | Allocation method on an ESP32, connected to the PC simulator over BLE or WiFi | – | Pending – must not be skipped |
+| 12 | Conclusions and short description of the results | – | Pending |
