@@ -182,7 +182,7 @@ def _check_output_request(request_id, events):
             )
 
 
-def _check_output_rows(rows):
+def check_output_rows(rows):
     """Raise ValueError if any row, or the rows of any request, are invalid."""
     by_request = {}
     for row in rows:
@@ -217,7 +217,7 @@ def read_output_csv(path):
                 raise ValueError(
                     "{}, line {}: {}".format(path, reader.line_num, error)
                 ) from error
-    _check_output_rows(rows)
+    check_output_rows(rows)
     rows.sort(key=output_order)
     return rows
 
@@ -232,7 +232,7 @@ def write_output_csv(path, rows):
                   r.elevator_id, r.event, r.floor)
         for r in rows
     ]
-    _check_output_rows(rounded)
+    check_output_rows(rounded)
     rounded.sort(key=output_order)
     with open(path, "w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file, lineterminator="\n")

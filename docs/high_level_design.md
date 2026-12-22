@@ -73,6 +73,9 @@ There are two implementations of this interface:
 Switching between them changes only which object is created at startup.
 The rest of the system is unchanged.
 
+The same interface also holds two baseline allocators, FCFS and SCAN (in its LOOK version),
+used only to measure how much ETD gains (`allocation_method.md` §10).
+
 Each allocator also names its routing policy (`routing_policy()`): how an assigned elevator orders its stops.
 This is not a message; the simulator uses it on the PC to move each elevator along the plan the allocator computed
 (`low_level_design.md` §3.5).

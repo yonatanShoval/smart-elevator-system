@@ -2,6 +2,7 @@
 
 import math
 import random
+import time
 
 from src.models.messages import OutputRow, Request
 from src.simulator.elevator_sim import ElevatorSim
@@ -32,6 +33,10 @@ class Simulator:
     reissued maps the id of every request the simulator created (the passenger
     found the elevator full) to the id of the original request, for example
     {"R7-r1": "R7"}.
+
+    allocation_times_s holds the wall-clock seconds of every allocator.allocate
+    call, in call order (re-requests included). It is measured, so it differs
+    between runs; it never affects the simulation or output.csv.
     """
 
     def __init__(self, config, requests, allocator):
@@ -45,6 +50,7 @@ class Simulator:
         self.requests = list(requests)
         self._check_requests()
         self.reissued = {}
+        self.allocation_times_s = []
         self.rows = []
         self._listeners = []
         self._ids = set(r.request_id for r in self.requests)
@@ -112,7 +118,9 @@ class Simulator:
         raise ValueError("unknown event kind: {}".format(event.kind))
 
     def _on_request(self, request, t):
+        started = time.perf_counter()
         response = self.allocator.allocate(request)
+        self.allocation_times_s.append(time.perf_counter() - started)
         elevator = self._checked_elevator(request, response)
         self.rows.append(OutputRow(request.request_id, t, request.src, request.dst,
                                    elevator.spec.id, "ASSIGN", request.src))

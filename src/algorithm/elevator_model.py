@@ -32,7 +32,7 @@ def _sign(x):
     return (x > 0) - (x < 0)
 
 
-def _merge_adjacent(plan, new_id):
+def merge_adjacent(plan, new_id):
     """Merge neighbouring stops at the same floor: one door cycle instead of two.
 
     In a merged stop, passengers already assigned stay before the new one.
@@ -294,17 +294,27 @@ class ElevatorModel:
             f = g
         return away
 
+    def is_feasible(self, plan, request):
+        """Rules R3 and R2: the elevator can still make the plan's first stop,
+        and the doors open for request's pickup no earlier than the request.
+
+        These two rules are physical: every routing policy must keep them, or
+        the simulated elevator cannot follow the plan. Call advance first.
+        """
+        now = request.time_s
+        if not self._first_stop_allowed(plan, now):  # R3
+            return False
+        pickups, _ = self.event_times(plan, now)
+        return pickups[request.request_id] >= request.time_s  # R2
+
     def _valid(self, plan, request, now, away_before):
         """Rules R2 - R5. R1 (eligibility) is checked by the allocator; R6 by construction.
 
         Every rule checks only what the insertion changes, so a problem already
         in the current plan never rejects every candidate.
-        away_before is _carried_away(self.stops).
+        away_before is _carried_away(self.stops). now is request.time_s.
         """
-        if not self._first_stop_allowed(plan, now):  # R3
-            return False
-        pickups, _ = self.event_times(plan, now)
-        if pickups[request.request_id] < request.time_s:  # R2
+        if not self.is_feasible(plan, request):  # R3, R2
             return False
         # R4: nobody, the new passenger included, is carried away who was not before.
         if not self._carried_away(plan) <= away_before:
@@ -325,7 +335,7 @@ class ElevatorModel:
                 plan = [s.copy() for s in self.stops]
                 plan.insert(j, Stop(request.dst, dropoffs=[request.request_id]))
                 plan.insert(i, Stop(request.src, pickups=[request.request_id]))
-                yield i, j, _merge_adjacent(plan, request.request_id)
+                yield i, j, merge_adjacent(plan, request.request_id)
 
     def marginal_cost(self, plan, request):
         """The new passenger's total time plus the delay added to everyone else (section 5)."""
@@ -367,7 +377,7 @@ class ElevatorModel:
         stops = [s.copy() for s in self.stops]
         pickup = Stop(request.src, pickups=[request.request_id])
         dropoff = Stop(request.dst, dropoffs=[request.request_id])
-        merged = _merge_adjacent(stops + [pickup, dropoff], request.request_id)
+        merged = merge_adjacent(stops + [pickup, dropoff], request.request_id)
         if self.event_times(merged, request.time_s)[0][request.request_id] >= request.time_s:
             return merged
         return [s.copy() for s in self.stops] + [pickup, dropoff]

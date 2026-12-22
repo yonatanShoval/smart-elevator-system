@@ -38,9 +38,16 @@ classDiagram
     }
     class ETDAllocator
     class RemoteAllocator
+    class EarliestPickupAllocator
+    class FCFSAllocator
+    class ScanAllocator
     Allocator <|-- ETDAllocator
     Allocator <|-- RemoteAllocator
+    Allocator <|-- EarliestPickupAllocator
+    EarliestPickupAllocator <|-- FCFSAllocator
+    EarliestPickupAllocator <|-- ScanAllocator
     ETDAllocator o-- ElevatorModel
+    EarliestPickupAllocator o-- ElevatorModel
     ElevatorModel --> ElevatorSpec
     RemoteAllocator --> Transport
 
@@ -49,7 +56,11 @@ classDiagram
         +route(model, request) list~Stop~
     }
     class BestInsertionRouting
+    class FCFSRouting
+    class ScanRouting
     RoutingPolicy <|-- BestInsertionRouting
+    RoutingPolicy <|-- FCFSRouting
+    RoutingPolicy <|-- ScanRouting
     Allocator --> RoutingPolicy
 
     class Transport {
@@ -86,6 +97,11 @@ classDiagram
         +on_event(event, snapshot) None
     }
     SimulationListener <|-- SimulationView
+
+    class Metrics {
+        +compute(rows, reissued, allocation_times_s) dict
+    }
+    Metrics ..> Simulator : reissued, allocation_times_s
 
     class RequestGenerator
     RequestGenerator --> SimulationConfig
@@ -262,6 +278,9 @@ After it, only reports remove stops, and a late first stop cannot end before `no
 | `nearest_stop_floor(now)` | float | int or None | Nearest floor the moving elevator can still brake for (rule R3) |
 | `best_insertion(request, ignore_full)` | `Request`, bool | (float, list of `Stop`) | The valid insertion of least marginal cost, or `(INF, None)` |
 | `fallback(request)` | `Request` | (float, list of `Stop`) | Cost and plan of appending the request at the end (`allocation_method.md` §4.2) |
+| `append_plan(request)` | `Request` | list of `Stop` | The plan of `fallback`, without the cost; also FCFS's routing |
+| `is_feasible(plan, request)` | list of `Stop`, `Request` | bool | Rules R3 and R2: the physical rules every routing policy keeps |
+| `event_times(stops, now)` | list of `Stop`, float | (dict, dict) | Estimated PICKUP and DROPOFF time of every passenger on the plan |
 | `plan_with(request)` | `Request` | list of `Stop` | The best insertion's plan. Does not modify the model |
 | `arrival_times(stops, now)` | list of `Stop`, float | dict id → float | Estimated drop-off time of every passenger on the plan |
 | `is_full_at(stops, request_id)` | list of `Stop`, str | bool | Rule R5: whether the request's boarding makes the car exceed `max_persons` |
@@ -314,6 +333,20 @@ and a baseline allocator (Step 8.4) does not profit from ETD's routing.
 | Implementation | Allocator | Plan |
 |---|---|---|
 | `BestInsertionRouting` | `ETDAllocator`, `RemoteAllocator` | `best_insertion(request, ignore_full=True)`, else `fallback(request)`: the plan `ETDAllocator` commits |
+| `FCFSRouting` | `FCFSAllocator` | `append_plan(request)`: one passenger at a time, in request order (`allocation_method.md` §10.1) |
+| `ScanRouting` | `ScanAllocator` | One-way sweep, LOOK version: pickup where the path passes `src` in the passenger's direction, dropoff in the same sweep (`allocation_method.md` §10.2). Keeps R2 and R3; ignores capacity |
+
+### 3.6 Baseline allocators – `src/algorithm/baselines.py`
+
+For comparison with ETD (`allocation_method.md` §10). Also MicroPython-compatible.
+
+| Class | Description |
+|---|---|
+| `EarliestPickupAllocator(Allocator)` | `__init__(config, routing)`. One `ElevatorModel` per elevator. `allocate`: for each eligible elevator, `advance`, plan with `routing.route`, estimate the new passenger's pickup; the earliest wins (ties: lower id); commit. `update`: `sync`. `routing_policy()`: `routing` |
+| `FCFSAllocator` | `EarliestPickupAllocator(config, FCFSRouting())` |
+| `ScanAllocator` | `EarliestPickupAllocator(config, ScanRouting())`. SCAN here means its LOOK version |
+
+Both raise `ValueError` for a request no elevator can serve, as `ETDAllocator` does.
 
 ---
 
@@ -472,6 +505,7 @@ Reports correct the difference, and only reports remove stops (`allocation_metho
 | Attribute | Type | Description |
 |---|---|---|
 | `reissued` | dict new id → original id | Requests the simulator created for passengers who found the elevator full, e.g. `{"R7-r1": "R7"}`. Used by the metrics |
+| `allocation_times_s` | list of float | Wall-clock seconds of every `allocator.allocate` call (`time.perf_counter`), re-requests included. Measured, so it differs between runs; never in `output.csv`. With `RemoteAllocator` it includes the communication |
 
 Behaviour notes:
 
@@ -495,11 +529,40 @@ The full-elevator path is still required by the contract; tests create the case 
 |---|---|---|---|
 | `on_event(event, snapshot)` | `Event`, list of `ElevatorState` | None | Called after every processed event |
 
-### 7.6 `Metrics`
+### 7.6 `Metrics` – `src/simulator/metrics.py` (PC only)
 
 | Method | Parameters | Returns | Description |
 |---|---|---|---|
-| `compute(rows)` | list of `OutputRow` | dict | Count, average and maximum of waiting, travel and total time, and the objective `J` |
+| `compute(rows, reissued=None, allocation_times_s=None)` | list of `OutputRow`, dict or None, list of float or None | dict | Static method. The metrics below. `ValueError` if the rows are invalid or do not match `reissued` |
+
+| Key | Value |
+|---|---|
+| `passengers` | Number of passengers (a passenger who re-requested counts once) |
+| `full_car_events` | Number of requests that found the elevator full (rows with `ASSIGN` only) |
+| `waiting_s`, `travel_s`, `total_s` | `mean`, `p50`, `p90`, `p95`, `max`; all `None` with no passengers |
+| `objective_j_s` | `J`, the sum of total times |
+| `allocation_ms` | `count`, `mean`, `max` of `allocation_times_s`, in milliseconds; `None` if not given |
+
+Percentiles are nearest-rank: always one of the measured values.
+
+Full elevator (open item 5).
+With `reissued` (from `Simulator.reissued`), a passenger is timed from the `ASSIGN` of the original request
+to the `PICKUP` and `DROPOFF` of the re-request that was served.
+Example: `R2` assigned at 0.00, left behind; `R2-r1` assigned at 5.70, picked up at 31.23, dropped at 45.85:
+waiting 31.23, travel 14.62, total 45.85.
+
+With `reissued=None` (an `output.csv` file, whose format has no link, for example another group's),
+every request is a passenger of its own, and an `ASSIGN`-only request counts as a full-car event.
+The link is never guessed from the shape of an id.
+
+### 7.7 Command line – `python -m src.simulator`
+
+| Command | Description |
+|---|---|
+| `run --allocator etd\|fcfs\|scan --requests F --out O` | One run; writes `output.csv`, prints the metrics |
+| `compare --requests F` | Every allocator on the same file; writes `output_<allocator>.csv` and `comparison.md` in `--out-dir` |
+| `compare --seeds N [--duration --rate --profile]` | For seeds `config.seed` to `config.seed + N - 1`: generates `requests_seed<s>.csv`, runs every allocator with that seed. The table shows the mean over the seeds, and the number of wins: runs where the allocator had the lowest mean total time (a tie counts for each) |
+| `metrics O` | The metrics of any `output.csv`, without re-request links |
 
 ---
 
@@ -519,7 +582,8 @@ The full-elevator path is still required by the contract; tests create the case 
 
 | Pattern | Where |
 |---|---|
-| Strategy | `Allocator` with `ETDAllocator` and `RemoteAllocator`; `RoutingPolicy` with `BestInsertionRouting` |
+| Strategy | `Allocator` with `ETDAllocator`, `RemoteAllocator`, `FCFSAllocator` and `ScanAllocator`; `RoutingPolicy` with `BestInsertionRouting`, `FCFSRouting` and `ScanRouting` |
+| Template method | `EarliestPickupAllocator` fixes the choice of elevator; each subclass supplies its routing policy |
 | Proxy | `RemoteAllocator` represents the allocator on the ESP32 |
 | Observer | `SimulationListener` and `SimulationView` |
 | Dependency Inversion | `Simulator` depends on `Allocator`, not on an implementation |

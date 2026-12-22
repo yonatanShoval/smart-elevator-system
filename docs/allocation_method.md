@@ -325,3 +325,73 @@ Not part of the base method; listed for the conclusions (Task 12).
 | Idle parking | Send idle elevators to `lobby_floor` when traffic favors it (`building_type`) |
 | Look-ahead | Add a small penalty for plans that leave no elevator near the lobby |
 | Re-optimization | Allow re-assignment of passengers not yet picked up (would require changing the contract's "final assignment" rule) |
+
+---
+
+## 10. Baseline Methods – FCFS and SCAN
+
+Two classic methods, implemented to measure how much ETD gains (Step 8.4).
+They are the first two strategies in the assignment's image (FCFS, One-Way Sweep).
+
+Each method has two parts, like ETD: how it chooses the elevator, and how the chosen elevator orders its stops
+(its `RoutingPolicy`, `low_level_design.md` §3.5).
+The simulator moves every elevator by the routing policy of the allocator in use,
+so a baseline does not profit from ETD's routing.
+
+| Method | Choice of elevator | Order of stops | Capacity |
+|---|---|---|---|
+| ETD | Least marginal cost: total time of the new passenger plus the delay to others (§5) | Best insertion (§4) | Checked (R5) |
+| FCFS | Earliest planned pickup of the new passenger | Append at the end (§10.1) | Not needed: one passenger at a time |
+| SCAN (LOOK) | Earliest planned pickup of the new passenger | Sweep in one direction (§10.2) | Not checked |
+
+Both baselines choose by the new passenger's waiting time only, by their own routing policy.
+Equal pickup times go to the lower elevator id.
+So the comparison separates what ETD's choice adds (total time, delay to others) from what its routing adds.
+
+### 10.1 FCFS – First Come, First Served
+
+The passenger's pickup and dropoff are appended after every stop already planned
+(the same plan as the fallback of §4.2).
+The elevator therefore carries one passenger at a time, in the order of the requests.
+A pickup at the floor of the last dropoff shares that stop.
+
+Example (Section 8 configuration): R1 = (3.10, 0, 7) and R2 = (3.10, 0, 5), both on E1.
+ETD boards both at 5.10. FCFS first delivers R1:
+
+```
+0 (R1 boards 5.10) -> 7 (R1 alights 22.22) -> 0 (R2 boards 39.33) -> 5 (R2 alights 53.95)
+```
+
+### 10.2 SCAN – One-Way Sweep, LOOK version
+
+**Our SCAN is the LOOK version of the algorithm.**
+Classic SCAN always travels to the top or bottom floor of the building before it reverses.
+LOOK reverses at the last stop in its direction of travel, so it never runs to an empty end of the shaft.
+Elevator controllers use LOOK; the term SCAN in this project means LOOK.
+
+The plan is a path: from the elevator's floor through its stops.
+
+| Step | Rule |
+|---|---|
+| Pickup | The first time the path passes `src` moving in the passenger's direction (`sign(dst - src)`) |
+| Dropoff | The first time the path then reaches `dst` in the same sweep |
+| `dst` beyond the floor where the sweep turns | The sweep goes on to `dst` before it turns. If the turning stop only picks passengers up, it is passed on the way to `dst` and served on the way back; otherwise it is served first |
+| No part of the path passes `src` in the right direction | Pickup and dropoff are appended at the end, as in FCFS |
+
+A passenger going the other way waits for the return sweep.
+The physical rules R2 (pickup after the request) and R3 (the elevator can still brake) are kept,
+so the simulated elevator can always follow the plan.
+On the first leg, `src` must be strictly ahead: an elevator whose doors have just closed does not reopen them.
+
+Examples, E1 idle at floor 0 at time 0, requests at time 0:
+
+| Plan | New request | New plan |
+|---|---|---|
+| `0, 7` (R1: 0 → 7) | 3 → 5 | `0, 3, 5, 7`: on the way up |
+| `0, 7` | 5 → 3 | `0, 7, 5, 3`: on the way back |
+| `0, 7, 5, 0` (R1: 0 → 7, R2: 5 → 0) | 2 → 9 | `0, 2, 7, 9, 5, 0`: R1 alights at 7, then on to 9 |
+| `7, 0` (R1: 7 → 0) | 2 → 9 | `2, 9, 7, 0`: 7 passed on the way up, served on the way down |
+
+SCAN does not check capacity, as in the classic algorithm.
+A passenger who does not fit is left behind and requests again (contract §9).
+The metrics count that passenger's time from the original request (`low_level_design.md` §7.6).

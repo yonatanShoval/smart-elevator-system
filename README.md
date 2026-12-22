@@ -40,3 +40,45 @@ python -m src.generator --profile up_peak --out data/requests_up_peak.csv
 ```
 
 The file format is defined in `docs/CONTRACT.md`, section 11.
+
+## Run the simulation
+
+```powershell
+python -m src.simulator run --allocator etd --requests data/requests.csv --out data/output.csv
+```
+
+This writes `output.csv` (format: `docs/CONTRACT.md`, section 12) and prints the metrics:
+waiting, travel and total time (mean, p50, p90, p95, max), the objective `J`,
+full-car events, and the computation time of each allocation (mean and max, in milliseconds).
+
+| Allocator | Method |
+|---|---|
+| `etd` | ETD with best insertion (`docs/allocation_method.md`) |
+| `fcfs` | First come, first served: one passenger at a time, in request order |
+| `scan` | One-way sweep, in its LOOK version (reverses at the last stop, not at the end of the building) |
+
+## Compare the allocators
+
+On one requests file:
+
+```powershell
+python -m src.simulator compare --requests data/requests_up_peak.csv
+```
+
+On several generated files, so the result does not depend on the luck of one file.
+Seeds 42 to 46 (the configuration's seed and up), each with its own requests file:
+
+```powershell
+python -m src.simulator compare --seeds 5 --profile up_peak
+```
+
+The table shows the mean over the seeds, and how many runs each allocator won (lowest mean total time).
+Files go to `data/compare/` (`--out-dir`), including the table as `comparison.md`.
+
+## Metrics of any output file
+
+Works on output files of other groups too:
+
+```powershell
+python -m src.simulator metrics tests/fixtures/external/aviya_cohen/results/run.output.csv
+```
