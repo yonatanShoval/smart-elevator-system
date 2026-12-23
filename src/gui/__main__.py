@@ -2,6 +2,7 @@
 
     python -m src.gui --mode race   --config config/example.config.json --requests data/requests.csv
     python -m src.gui --mode single --allocator etd --config ... --requests ...
+    python -m src.gui --mode single --allocator remote --host 172.20.10.2 --demo   (ETD on the ESP32)
     python -m src.gui --mode replay --config ... --requests ... --output path/to/output.csv
     python -m src.gui --mode race --demo      (small demo building, visualization only)
     python -m src.gui --mode race --requests data/requests_up_peak.csv --parking on
@@ -17,7 +18,7 @@ from pathlib import Path
 
 from src.gui import constants as C
 from src.models.config import ConfigError
-from src.models.io import load_config, read_output_csv, read_requests_csv
+from src.models.io import load_config, load_config_data, read_output_csv, read_requests_csv
 
 
 def build_parser():
@@ -30,8 +31,16 @@ def build_parser():
     parser.add_argument("--demo", action="store_true",
                         help="the small demo building, for visualization only: {} and {}".format(
                             C.DEMO_CONFIG, C.DEMO_REQUESTS))
-    parser.add_argument("--allocator", choices=C.ALGORITHM_ORDER, default="etd",
-                        help="single mode: allocation method (default: %(default)s)")
+    parser.add_argument("--allocator", choices=C.ALGORITHM_ORDER + (C.REMOTE,), default="etd",
+                        help="single mode: allocation method; remote: ETD on the ESP32 (or the "
+                             "fake ESP) over TCP, needs --host (default: %(default)s)")
+    parser.add_argument("--host", help="with --allocator remote: the IP the ESP printed "
+                                       "(127.0.0.1 for the fake ESP)")
+    parser.add_argument("--port", type=int, default=5050,
+                        help="with --allocator remote: TCP port (default: %(default)s)")
+    parser.add_argument("--timeout", type=float, default=5.0,
+                        help="with --allocator remote: seconds to wait for the connection and for "
+                             "each Response (default: %(default)s)")
     parser.add_argument("--output", help="replay mode: the output.csv to show")
     parser.add_argument("--parking", choices=("on", "off"), default="off",
                         help="race and single modes: idle elevators park at the lobby under "
@@ -67,6 +76,8 @@ def load_views(args):
     parking = args.parking == "on"
     if args.mode == "race":
         return [run_live(config, requests, name, parking) for name in C.ALGORITHM_ORDER], None
+    if args.mode == "single" and args.allocator == C.REMOTE:
+        return [run_remote(args, config, requests, parking)], None
     if args.mode == "single":
         return [run_live(config, requests, args.allocator, parking)], None
     rows = read_output_csv(args.output)
@@ -82,9 +93,39 @@ def load_views(args):
     return [view], warning
 
 
+def run_remote(args, config, requests, parking):
+    """The single-mode view with ETD on the ESP32: the same RemoteAllocator as the simulator CLI.
+
+    The whole run is simulated (every decision made by the board) before the window opens;
+    the window then animates those decisions.
+    """
+    from src.comm.remote_allocator import RemoteAllocator
+    from src.comm.transport import WifiTransport
+    from src.gui.view import run_live
+    from src.simulator.__main__ import round_trip_line
+
+    transport = WifiTransport(args.host, args.port, args.timeout)
+    try:
+        allocator = RemoteAllocator(transport, load_config_data(args.config), args.timeout)
+        print("Simulating with the allocator on {} ...".format(transport.address))
+        view = run_live(config, requests, C.REMOTE, parking, allocator)
+    finally:
+        transport.close()
+    print(round_trip_line(allocator.round_trip_times_s, transport.address))
+    return view
+
+
 def main(argv=None):
     parser = build_parser()
     args = apply_defaults(parser, parser.parse_args(argv))
+    if args.allocator == C.REMOTE:
+        if args.mode != "single":
+            parser.error("--allocator remote is for --mode single")
+        if not args.host:
+            parser.error("--allocator remote needs --host (the IP the ESP printed, "
+                         "or 127.0.0.1 for the fake ESP)")
+        if not args.timeout > 0:
+            parser.error("--timeout must be positive")
     if args.mode == "replay" and not args.output:
         parser.error("--mode replay needs --output")
     if args.mode == "replay" and args.parking == "on":

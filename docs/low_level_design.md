@@ -415,6 +415,7 @@ and `src/algorithm`. The same server code runs under CPython on the PC as the fa
 | `main.py` | Yes, as `/main.py` | Boot program: reads `secrets.py`, joins WiFi, prints the command for the PC, serves |
 | `secrets.example.py` | Template | WiFi name, password and port; the real `secrets.py` is git-ignored |
 | `fake_esp.py` | No (PC only) | Runs `AllocatorServer` on `127.0.0.1` |
+| `deploy.py` | No (PC only) | `python esp32/deploy.py PORT [--no-main] [--check]`: one `mpremote` session that creates the folders, copies the files above (and `src/models` without `io.py`, `src/algorithm`), then imports the code on the board and prints `CHECK OK` and the memory taken (`gc.mem_alloc` after `gc.collect`). Refuses a missing `secrets.py` or the unfilled template |
 
 On the board, these files sit in the root of the flash next to `src/`, and they import
 each other without a package name (`import compat`). The MicroPython firmware has a built-in
@@ -466,6 +467,7 @@ The board prints which one it has (`float=32-bit` in the `LISTENING` line).
 ETD compares costs in seconds, so in a near-tie the board can choose another elevator than the PC.
 Decision (Task 11): the fake ESP (64-bit, the same code) must give a byte-identical `output.csv`;
 on the real board the share of equal `ASSIGN` rows is measured and reported, not required to be 100%.
+Measured on 2026-12-22: 100% on all four files, 227 requests (`docs/esp32_results.md` §6).
 The run stays valid either way: the simulator checks every `Response` and moves the elevator by its own copy of the plan (§7.3).
 
 ---
@@ -745,8 +747,22 @@ Every frame is a pure function of the simulated time `t`, so the animation is th
 | `replay(rows)` | list of `OutputRow` | int | Builds the `ViewModel` from `output.csv` rows alone; returns the timing conflicts |
 | `frame(t, step=None)` | float, int or None | `Frame` | What to draw at the cursor `(t, step)` (§8.3) |
 
-`run_live(config, requests, algorithm)` runs a `Simulator` with a `SimulationView` as its listener
-(and `watch_rows(simulator.rows)`) and returns the finished view.
+`run_live(config, requests, algorithm, parking=False, allocator=None)` runs a `Simulator` with a `SimulationView`
+as its listener (and `watch_rows(simulator.rows)`) and returns the finished view.
+`allocator` replaces the local allocator of `algorithm`; the remote option below passes a `RemoteAllocator`.
+
+Remote allocator (Task 11), single mode only:
+
+```
+python -m src.gui --mode single --allocator remote --host H [--port 5050] [--timeout 5]
+```
+
+`__main__.run_remote` builds the same `WifiTransport` and `RemoteAllocator` as `python -m src.simulator run
+--allocator remote` (§4, §7.7), with the configuration file's content (`io.load_config_data`), and calls `run_live`.
+The whole run is simulated first, every decision made by the ESP32, and the window then animates it.
+The panel is named "ETD on ESP32", in ETD's color. After the run it prints the round-trip line of the command line.
+`--allocator remote` in race or replay mode, or without `--host`, is a usage error; a `CommError` is reported
+as `error: ...` with exit code 1, like any other error of the GUI command.
 
 ### 8.2 `MotionTrace`, `TraceRecorder(SimulationListener)`, `build_replay_traces`
 

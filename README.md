@@ -30,7 +30,7 @@ python -m pytest tests -q --runslow
 To see the 10 slowest tests, add `--durations=10`.
 
 Code coverage (report only, no failing threshold; the tests also run without `pytest-cov`).
-Measured on 2026-12-22: 499 tests, 97% of statements in `src/` and `esp32/` (3487 of 3613).
+Measured on 2026-12-23: 513 tests, 97% of statements in `src/` and `esp32/` (3568 of 3692).
 
 ```powershell
 python -m pytest tests -q --runslow --cov=src --cov=esp32 --cov-report=term-missing
@@ -170,6 +170,13 @@ One allocator, bigger view:
 python -m src.gui --mode single --allocator etd --config config/example.config.json --requests data/requests.csv
 ```
 
+With the allocator on the ESP32 or on the fake ESP (`127.0.0.1`; see "Allocator on the ESP32"),
+single mode only. The board decides every request first, then the window opens; the panel is titled "ETD on ESP32":
+
+```powershell
+python -m src.gui --mode single --allocator remote --host 127.0.0.1 --port 5050 --demo
+```
+
 To see parking, run a live mode (race or single) on an up-peak file with `--parking on`.
 A parking move has no `output.csv` row, so replay mode cannot show it.
 The car drives to the lobby with no one inside and waits there with its doors closed:
@@ -299,14 +306,27 @@ python -m pytest tests/test_hil.py -q --runslow
 Every failure stops the run with a clear error and exit code 1, and no `output.csv` is written:
 no connection, a lost connection, a timeout, or an invalid `Response`. There is no fallback to the local allocator.
 
-Measured with the fake ESP (2026-12-22, PC; the real board: pending):
-`docs/testing_strategy.md` §6.1. The board has 32-bit floats and the PC 64-bit,
-so on the real board a near-tie may go to another elevator; that share is measured, not hidden
-(`docs/low_level_design.md` §5.3).
+### Results on the real board
+
+Measured on 2026-12-22 on a Waveshare ESP32-S3-Zero over an iPhone hotspot. Full results, raw log lines and photos:
+[docs/esp32_results.md](docs/esp32_results.md).
+
+| Run | Requests | Equal `ASSIGN` rows | Board time mean / max (ms) | Round trip mean (ms) |
+|---|---|---|---|---|
+| `data/requests.csv` | 58 | 100%, `output.csv` byte-identical | 115.398 / 374.102 | 138.260 |
+| `data/requests_up_peak.csv` (parking on) | 58 | 100% | 98.640 / 308.888 | 133.069 |
+| `data/requests_down_peak.csv` | 58 | 100% | 75.991 / 269.491 | 104.530 |
+| Stress (double rate, 4 persons per car) | 53 | 100%, `output.csv` byte-identical | 1367.510 / 4256.782 | 1390.296 |
+| GUI, demo building | 35 | Same metrics as local ETD | – | 147.664 |
+
+The board is about 200 times slower than the PC, and the network adds about 20–35 ms.
+On normal load a decision takes under 0.4 s; under stress up to 4.3 s, because the cost of ETD grows with the
+number of planned stops (details and possible optimizations: `docs/esp32_results.md` §7).
+The board has 32-bit floats and the PC 64-bit; no decision differed in these runs (`docs/low_level_design.md` §5.3).
 
 ### Network
 
-The ESP32-S3 has only a 2.4 GHz radio, and the PC must be able to reach it.
+Most ESP32 chips have only a 2.4 GHz radio, and the PC must be able to reach the board.
 Campus and guest networks usually do not work (5 GHz, a login page, or client isolation).
 Use a phone hotspot and join both the PC and the board to it:
 
@@ -314,79 +334,128 @@ Use a phone hotspot and join both the PC and the board to it:
 - The default iPhone name contains a curly apostrophe (`’`). Rename the phone to plain letters (Settings > General > About > Name), so `WIFI_SSID` is easy to type exactly.
 - On an iPhone hotspot the addresses are usually `172.20.10.x`.
 
-### Deploy to the board (Waveshare ESP32-S3-Zero)
+### Running on your own ESP32
 
-The board has 4 MB flash, 2 MB PSRAM, and native USB (no USB-UART chip). You need a USB-C cable that carries data.
+Any ESP32-family board with WiFi that MicroPython supports should work: ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6.
+Not suitable: ESP32-H2 (no WiFi). Only the board below was tested.
 
-Files and tools to get yourself:
-
-| What | Where |
+| Tested on | Value |
 |---|---|
-| MicroPython firmware `.bin` | https://micropython.org/download/ESP32_GENERIC_S3/ : the build for 4 MiB flash (variant `FLASH_4M`); check on that page that the variant still exists |
-| `esptool` and `mpremote` | `python -m pip install esptool mpremote` |
+| Board | Waveshare ESP32-S3-Zero: 4 MB flash, 2 MB PSRAM, native USB |
+| Firmware | MicroPython v1.29.0, `ESP32_GENERIC_S3`, standard variant |
+| Ports on Windows | `COM3` in bootloader mode, `COM4` when MicroPython runs |
 
-1. Bootloader mode: hold BOOT, plug in the USB cable (or press RESET while holding BOOT), release BOOT.
-   Find the port in Device Manager > Ports (COM & LPT); below it is `COM5`.
+**Memory.** The firmware and the allocator take 26,640 bytes of heap after import
+(measured with `deploy.py --check`, example configuration with 2 elevators).
+The plans of a run and the import itself need more on top of that. Recommended: at least 100 KB of free heap after boot
+(step 5 prints it as `free`). Boards without PSRAM were not tested.
 
-2. Erase and flash (newer `esptool` versions also accept `erase-flash` and `write-flash`):
+**Speed.** On our board one decision took up to 0.4 s on normal load and up to 4.3 s under stress.
+A slower board, or a heavier load, may need a longer `--timeout` (we used 120 s for the stress run).
+
+1. **Install the tools** (once):
 
    ```powershell
-   python -m esptool --chip esp32s3 --port COM5 erase_flash
-   python -m esptool --chip esp32s3 --port COM5 write_flash -z 0 ESP32_GENERIC_S3-FLASH_4M-<version>.bin
+   python -m pip install esptool mpremote
    ```
 
-3. Press RESET (or unplug and plug in again). The COM port number may change; `mpremote devs` lists the ports.
+2. **Download the firmware** from the official site only: https://micropython.org/download/ .
+   Find your board (search for its name), or the generic page of its chip, for example
+   https://micropython.org/download/ESP32_GENERIC_S3/ . Under Releases, download the `.bin` file of the latest release
+   (not `.uf2`, not a preview build). If the page lists variants (for example for PSRAM or flash size),
+   take the one that matches your board; the standard variant worked on ours.
 
-4. WiFi settings: copy the template and fill in the hotspot name and password.
-   `esp32/secrets.py` is git-ignored and is never printed.
+3. **Bootloader mode and the port.** Hold BOOT (on some boards `IO0` or `B`), press and release RST
+   (`EN` or `RESET`), then release BOOT. Boards with a USB-UART chip (CP210x, CH340) usually do this by themselves
+   when `esptool` starts, and may need the chip's driver. Find the port in Device Manager > Ports (COM & LPT),
+   or with `python -m mpremote devs`.
+   On boards with native USB (S2, S3, C3, C6) **the COM port changes** between bootloader mode and normal mode
+   (ours: `COM3`, then `COM4`); check it again after step 4.
+
+4. **Erase and write the firmware.** The address depends on the chip
+   (from the installation instructions on the board pages of micropython.org):
+
+   | Chip | `--chip` | Address |
+   |---|---|---|
+   | ESP32 | `esp32` | `0x1000` |
+   | ESP32-S2 | `esp32s2` | `0x1000` |
+   | ESP32-S3 | `esp32s3` | `0` |
+   | ESP32-C3 | `esp32c3` | `0` |
+   | ESP32-C6 | `esp32c6` | `0` |
+
+   ```powershell
+   python -m esptool --chip esp32s3 --port COM3 erase-flash
+   python -m esptool --chip esp32s3 --port COM3 write-flash 0 ESP32_GENERIC_S3-20260824-v1.29.0.bin
+   ```
+
+   Older `esptool` versions spell the commands `erase_flash` and `write_flash`. Then press RST
+   (or unplug and plug in again), and check that MicroPython runs, on the port of normal mode:
+
+   ```powershell
+   python -m mpremote connect COM4 exec 'import sys; print(sys.implementation)'
+   ```
+
+5. **WiFi settings and copying.** Copy the template and fill in the network name and password (see "Network").
+   `esp32/secrets.py` is git-ignored and never printed. Then copy everything in one command:
 
    ```powershell
    copy esp32\secrets.example.py esp32\secrets.py
+   python esp32/deploy.py COM4
    ```
 
-5. Copy the files. The firmware files go to the root of the flash, next to `src/`, because MicroPython has a
-   built-in module named `esp32`. Do not copy `src/models/io.py` (PC only) or `esp32/fake_esp.py`.
+   `deploy.py` copies the shared code (`src/models`, `src/algorithm`, without the PC-only `io.py`) and the firmware
+   to the board, `main.py` included, so the server starts at every boot. The firmware files go to the root of the
+   flash, next to `src/`, because MicroPython has a built-in module named `esp32`. At the end it imports the code
+   on the board and prints:
+
+   ```
+   CHECK OK platform=micropython version=1.29.0 float=32-bit port=5050
+   MEMORY code_and_allocator=26640 bytes, free=2032464 bytes, heap=2062848 bytes
+   ```
+
+   `--no-main` leaves out `main.py`; `--check` copies nothing and only prints these two lines.
+
+6. **Reset and read the IP.** Press RST. `main.py` joins the network and starts the server.
+   Read its log (Ctrl+] exits; this does not stop the server):
 
    ```powershell
-   mpremote connect COM5 mkdir :src + mkdir :src/models + mkdir :src/algorithm
-   mpremote connect COM5 cp src/__init__.py :src/__init__.py + cp src/models/__init__.py src/models/config.py src/models/messages.py :src/models/ + cp src/algorithm/__init__.py src/algorithm/allocator.py src/algorithm/elevator_model.py src/algorithm/routing.py src/algorithm/etd.py :src/algorithm/
-   mpremote connect COM5 cp esp32/compat.py esp32/server.py esp32/timing.py esp32/wifi.py esp32/secrets.py : + cp esp32/main.py :main.py
+   python -m mpremote connect COM4 repl
    ```
 
-6. Run it and watch the log. `main.py` runs at every boot; `run` shows the output from the start (Ctrl+C stops it):
+   Within 10 s it shows `WAITING for the PC on 172.20.10.2:5050`: that is the board's IP.
+   To see the whole start, `WIFI OK ssid=... ip=...` included, run it from the PC instead
+   (Ctrl+C stops it): `python -m mpremote connect COM4 run esp32/main.py`
+
+7. **Run the simulator and the GUI with the board.** Join the PC to the same network, and use the board's IP:
 
    ```powershell
-   mpremote connect COM5 run esp32/main.py
+   python -m src.simulator run --allocator remote --host 172.20.10.2 --port 5050 --out data/output_esp32.csv
+   python -m src.gui --mode single --allocator remote --host 172.20.10.2 --port 5050 --timeout 30 --demo
+   python -m pytest tests/test_hil.py -q -s --runslow --esp32-host 172.20.10.2 -k real_esp32
    ```
 
-   Expected:
+   The GUI first lets the board decide every request of the run, then opens the window; the panel is titled
+   "ETD on ESP32". The board's log shows `ALLOC SUMMARY` (time on the board); the PC prints the round trip;
+   the test prints the share of `ASSIGN` rows equal to the PC.
 
-   ```
-   WIFI OK ssid=MyPhone ip=172.20.10.4
-   READY on the PC run: python -m src.simulator run --allocator remote --host 172.20.10.4 --port 5050
-   LISTENING 172.20.10.4:5050 platform=micropython float=32-bit free_mem=...
-   ```
-
-   While no PC is connected, the board repeats `WAITING for the PC on 172.20.10.4:5050` every 10 s,
-   so the IP can also be read later with `mpremote connect COM5 repl` (Ctrl+] exits).
-
-7. On the PC (joined to the same hotspot), with the IP the board printed:
+8. **Clean up** before giving the board away: delete the WiFi password from it, check, and erase the flash
+   (in bootloader mode, on that port):
 
    ```powershell
-   python -m src.simulator run --allocator remote --host 172.20.10.4 --port 5050 --out data/output_esp32.csv
-   python -m pytest tests/test_hil.py -q -s --runslow --esp32-host 172.20.10.4
+   python -m mpremote connect COM4 rm :secrets.py
+   python -m mpremote connect COM4 ls
+   python -m esptool --chip esp32s3 --port COM3 erase-flash
    ```
-
-   The board's log shows `ALLOC SUMMARY` (time on the board); the PC prints the round trip.
-   The test prints the share of `ASSIGN` rows equal to the PC. Add the numbers to `docs/testing_strategy.md` §6.1.
 
 | Message | Meaning |
 |---|---|
 | `WIFI FAIL ... reason=NO_AP_FOUND` | Network not found: not 2.4 GHz, hotspot off, or `WIFI_SSID` not exact |
 | `WIFI FAIL ... reason=WRONG_PASSWORD` (or `HANDSHAKE_TIMEOUT`) | Check `WIFI_PASSWORD` |
-| `ERROR secrets.py is missing` | Step 4 and the last command of step 5 |
-| `ImportError: no module named 'src...'` | Step 5: the `src` folders on the board |
+| `ERROR secrets.py is missing` / `secrets.py is still the template` | Step 5 |
+| `ImportError: no module named 'src...'` | Run step 5 again |
+| `mpremote failed` | Wrong port (it changes after flashing), or another program (an open `mpremote`) uses it |
 | PC: `cannot connect to <IP>:5050` | Wrong IP, the PC on another network, or a network that isolates devices |
+| PC: `no Response ... within 5.0 s` | A slow board or a heavy load: a longer `--timeout` |
 
 ## Assets and licenses
 

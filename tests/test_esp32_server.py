@@ -349,7 +349,8 @@ def test_only_the_secrets_template_is_committed():
     assert "esp32/secrets.py" in ignored
 
 
-BOARD_FILES = sorted(p for p in ESP32.glob("*.py") if p.name != "fake_esp.py")
+PC_ONLY = ("fake_esp.py", "deploy.py")
+BOARD_FILES = sorted(p for p in ESP32.glob("*.py") if p.name not in PC_ONLY)
 BOARD_MODULES = ("json", "math", "random", "sys", "time", "socket", "gc", "network", "src",
                  "compat", "server", "timing", "wifi", "secrets")
 

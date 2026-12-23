@@ -217,6 +217,8 @@ update(state):
 
 With typical values (`E <= 8`, `n <= 20`) this is at most about 64,000 simple operations per request,
 which runs in real time on the ESP32.
+Measured on the board (Task 11): real time holds under normal load (max 0.39 s per request, round trip included),
+but under heavy load the board reached about 4.3 s; see `docs/esp32_results.md`.
 
 ---
 

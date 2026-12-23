@@ -58,9 +58,12 @@ REPLAY_TOLERANCE_S = 0.011
 # ---- algorithms ----
 
 ALGORITHM_ORDER = ("etd", "scan", "fcfs")
-ALGORITHM_NAMES = {"etd": "ETD", "scan": "SCAN (LOOK)", "fcfs": "FCFS", "replay": "Replay"}
+ALGORITHM_NAMES = {"etd": "ETD", "scan": "SCAN (LOOK)", "fcfs": "FCFS", "replay": "Replay",
+                   "remote": "ETD on ESP32"}
+REMOTE = "remote"  # single mode only: ETD on the ESP32 (or the fake ESP) through RemoteAllocator
 ALGORITHM_COLORS = {
     "etd": (46, 116, 240),
+    "remote": (46, 116, 240),  # the same method as etd, so the same color
     "scan": (240, 136, 32),
     "fcfs": (146, 84, 210),
     "replay": (30, 160, 130),

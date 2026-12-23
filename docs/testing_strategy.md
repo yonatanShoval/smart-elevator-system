@@ -65,21 +65,23 @@ python -m pytest tests -q --runslow --cov=src --cov-report=term-missing
 | Unit: communication (Task 11) | `WifiTransport` framing, `TCP_NODELAY`, timeouts, lost and refused connections, invalid lines; `RemoteAllocator` sends the configuration first and exactly as loaded, checks every `Response` (keys, types, `request_id`, rule 8), never falls back to a local allocator; the command line fails with exit code 1 and writes no `output.csv` | `test_comm.py` |
 | Unit: ESP32 firmware under CPython (Task 11) | The same firmware files the board runs: dispatch by keys, every message check, message order, line framing, the `ALLOC SUMMARY` line, a real TCP session with an error and a next client, WiFi with a fake `network` module (the password is never printed), the boot program, the secrets template, MicroPython rules of the board files | `test_esp32_server.py` |
 | Hardware in the loop (Task 11) | The fake ESP gives a byte-identical `output.csv`; the real ESP32 gives a valid run and its share of equal assignments (§6) | `test_hil.py` |
+| Deployment and GUI with the remote allocator (Task 11) | `deploy.py` builds one mpremote session that copies every module the board imports, refuses a missing or unfilled `secrets.py`, reports mpremote failures; the GUI's single mode with `--allocator remote` equals local ETD on the fake ESP and fails loudly without a connection | `test_deploy.py`, `test_gui_remote.py` |
 
 Tests per file (`pytest --collect-only --runslow`, 2026-12-22; a parametrized test counts once per case):
 
 | File | Tests | File | Tests |
 |---|---|---|---|
-| `test_baselines.py` | 32 | `test_hil.py` | 8 |
-| `test_comm.py` | 27 | `test_io.py` | 48 |
-| `test_config.py` | 22 | `test_messages.py` | 14 |
-| `test_esp32_server.py` | 44 | `test_metrics.py` | 30 |
+| `test_baselines.py` | 32 | `test_gui_render.py` | 19 |
+| `test_comm.py` | 27 | `test_hil.py` | 8 |
+| `test_config.py` | 22 | `test_io.py` | 48 |
+| `test_deploy.py` | 8 | `test_messages.py` | 14 |
+| `test_esp32_server.py` | 45 | `test_metrics.py` | 30 |
 | `test_etd.py` | 47 | `test_output_format.py` | 18 |
 | `test_external_fixtures.py` | 13 | `test_parking.py` | 35 |
 | `test_generator.py` | 29 | `test_simulator.py` | 38 |
 | `test_generator_cli.py` | 8 | `test_simulator_cli.py` | 11 |
-| `test_gui_model.py` | 56 | `test_gui_render.py` | 19 |
-| **Total** | **499**, of which 72 `slow` (3 of them also `hardware`) | | |
+| `test_gui_model.py` | 56 | `test_gui_remote.py` | 5 |
+| **Total** | **513**, of which 73 `slow` (3 of them also `hardware`) | | |
 
 ## 4. Edge cases
 
@@ -137,7 +139,7 @@ own `server.py` under CPython on the PC. Only the WiFi step is skipped. So the w
 Run against a real board (its IP is in the `WIFI OK` line on USB serial):
 
 ```powershell
-python -m pytest tests/test_hil.py -q -s --runslow --esp32-host 172.20.10.4
+python -m pytest tests/test_hil.py -q -s --runslow --esp32-host 172.20.10.2 -k real_esp32
 ```
 
 Known platform difference: the usual ESP32 MicroPython firmware has 32-bit floats; the PC has 64-bit
@@ -162,8 +164,37 @@ Wall-clock times differ a little on every run.
 | `requests_up_peak.csv` | 0.471 / 1.354 | 0.607 / 1.841 / 2.587 | 0.881 / 2.737 / 4.929 | Identical |
 | `requests_down_peak.csv` | 0.410 / 1.402 | 0.413 / 0.934 / 1.269 | 0.716 / 1.198 / 7.001 | Identical |
 
-Real ESP32-S3 over WiFi: pending; to be measured with the commands in `README.md` (ESP32 deployment)
-and added here, with the share of equal `ASSIGN` rows.
+### 6.2 On the real board
+
+Run on 2026-12-22 on a Waveshare ESP32-S3-Zero (MicroPython v1.29.0, 32-bit float, 2 MB PSRAM) over an iPhone hotspot.
+All numbers, raw log lines and photos: `docs/esp32_results.md`.
+
+| Ran on the real board | Result |
+|---|---|
+| `data/requests.csv`, command line | `output.csv` byte-identical to local ETD; board time mean 115.398 ms, max 374.102 ms; round trip mean 138.260 ms |
+| `test_hil.py::test_real_esp32` on `requests.csv`, `requests_up_peak.csv` (parking on), `requests_down_peak.csv` | 3 passed; 58 of 58 equal `ASSIGN` rows on each |
+| Heavy load (the stress settings of `test_simulator.py`, 53 requests) | `output.csv` byte-identical; board time mean 1367.510 ms, max 4256.782 ms (above 1 s: `docs/esp32_results.md` §7) |
+| Memory (`deploy.py --check`) | 26,640 bytes for the code and the allocator, of a 2,062,848-byte heap |
+| `deploy.py` (full copy) | Worked; the import check passed on the board |
+| Start at boot (`main.py`) | After RST the server started by itself and waited for the PC |
+| GUI, `--allocator remote`, demo building | 35 of 35 delivered; the same metrics as local ETD |
+| WiFi connect and the IP in the log | `WIFI OK` and `WAITING for the PC on 172.20.10.2:5050` |
+
+Tested only with the fake ESP (and the unit tests of §3), not on the board:
+
+| Not run on the board | Tested by |
+|---|---|
+| Invalid messages (not JSON, wrong keys or types, message order, second configuration) | `test_esp32_server.py`, `test_comm.py` |
+| Connection lost in the middle of a run, refused connection | `test_comm.py` |
+| Timeouts | `test_comm.py` |
+| Requests no elevator can serve, an error of the allocator | `test_esp32_server.py` |
+| Wrong WiFi password, network not found | `test_esp32_server.py` (fake `network` module) |
+| Several runs in a row, and an error, then the next PC | `test_esp32_server.py::test_tcp_session_then_error_then_next_client`; on the board, 6 runs in a row did work |
+
+Why that is enough: the board runs the same `server.py`, `src/models` and `src/algorithm` files as the fake ESP;
+only `compat.py` (timer, timeout errors) and `wifi.py` take a board-only path, and both ran on the board.
+The board-only risks were the 32-bit float, the memory and the speed. All three were measured on the board:
+no decision differed, the memory is small, and the speed is reported honestly, including the heavy load.
 
 ## 7. What is not tested, and why
 
@@ -174,9 +205,10 @@ and added here, with the share of equal `ASSIGN` rows.
 | The window's main loop and `python -m src.gui` launching a window | Needs a real display and a person; the parts it calls (argument parsing, building the views, rendering, keys) are tested separately. This is most of the uncovered lines of `src/gui/__main__.py`. |
 | Allocation time in milliseconds | Wall-clock time differs on every run; it is measured and reported, never compared. It never affects `output.csv`. |
 | That ETD is optimal | ETD is a heuristic (`docs/allocation_method.md`). The tests check that it follows its rules and the worked example; its quality is measured against FCFS and SCAN (`python -m src.simulator compare`), not asserted. |
-| The real ESP32 and the WiFi link, in the normal run | Needs a board; the grader has none. The fake ESP runs the same firmware code over real TCP; the board itself is tested with `--esp32-host` (§6). |
-| MicroPython itself on the PC | Only the rules are checked (imports, no `dataclasses` or `abc`, no f-strings in the board files). Running on MicroPython is part of the hardware tests (§6). |
-| `esp32/wifi.py` against a real access point | Needs the board's radio; the logic (statuses, timeout, no password in the log) is tested with a fake `network` module. |
+| The real ESP32 and the WiFi link, in the normal run | Needs a board; the grader has none. The fake ESP runs the same firmware code over real TCP; the board itself is tested with `--esp32-host` (§6), and was on 2026-12-22 (§6.2). |
+| MicroPython itself on the PC | Only the rules are checked (imports, no `dataclasses` or `abc`, no f-strings in the board files). The code ran on MicroPython on the board (§6.2). |
+| `esp32/wifi.py` failures against a real access point | Needs the board's radio; the logic (statuses, timeout, no password in the log) is tested with a fake `network` module. The success path ran on the board. |
+| `esp32/deploy.py` in the normal run | Needs a board; `tests/test_deploy.py` checks the mpremote command it builds and that every module the board imports is copied. It ran on the board once (§6.2). |
 | Defensive errors that cannot be reached through public use | A few internal consistency checks (for example "arrived at a floor that is not the next stop") guard against future bugs; the tests that would reach them would need to break the simulator's internals. |
 
 ## 8. Code coverage
@@ -194,9 +226,13 @@ python -m pytest tests -q --runslow --cov=src --cov=esp32 --cov-report=term-miss
 | `src/simulator` | 610 | 15 | 98% |
 | `src/generator` | 81 | 2 | 98% |
 | `src/comm` | 113 | 7 | 94% |
-| `src/gui` | 1804 | 64 | 96% |
-| `esp32` (firmware under CPython) | 297 | 32 | 89% |
-| **Total** | **3613** | **126** | **97%** |
+| `src/gui` | 1832 | 61 | 97% |
+| `esp32` (firmware under CPython, and `deploy.py`) | 348 | 33 | 91% |
+| **Total** | **3692** | **124** | **97%** |
+
+Measured again on 2026-12-23, after the deploy helper and the GUI remote option.
+A local `esp32/secrets.py` (git-ignored, never imported by the tests) shows up in the report at 0%;
+these numbers leave it out: `python -m coverage report --omit=esp32/secrets.py`.
 
 In `esp32`, the uncovered lines are mostly the MicroPython-only branches of `compat.py`
 and defensive error branches of `server.py`. They run only on the board (§6).
