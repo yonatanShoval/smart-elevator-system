@@ -3,11 +3,26 @@ Smart elevator allocation system - Intro to Software Engineering, Ex3
 
 ## Setup
 
-Tested with Python 3.14 on Windows. From the project folder:
+Requires Python 3.11 or newer (check with `python --version`) and Git. Tested with Python 3.14 on Windows.
+
+In PowerShell, from any folder:
 
 ```powershell
+git clone https://github.com/yonatanShoval/smart-elevator-system.git
+cd smart-elevator-system
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 ```
+
+If PowerShell refuses to run `Activate.ps1` ("running scripts is disabled"), allow it for this window only,
+and activate again:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+Run every command below from the project folder, with the virtual environment active.
 
 ## Testing
 
@@ -27,16 +42,17 @@ All tests, including the slow ones. Run this before every commit:
 python -m pytest tests -q --runslow
 ```
 
+All tests should pass. The tests that need a real ESP32 are skipped without a board;
+`--esp32-host` runs them (see "Allocator on the ESP32").
+
 To see the 10 slowest tests, add `--durations=10`.
 
 Code coverage (report only, no failing threshold; the tests also run without `pytest-cov`).
-Measured on 2026-12-23: 513 tests, 97% of statements in `src/` and `esp32/` (3568 of 3692).
+Measured on 2026-12-23: 97% of statements in `src/` and `esp32/` (3568 of 3692).
 
 ```powershell
 python -m pytest tests -q --runslow --cov=src --cov=esp32 --cov-report=term-missing
 ```
-
-Three tests need a real ESP32 and are skipped without `--esp32-host` (see "Allocator on the ESP32").
 
 ## Generate requests
 
@@ -128,7 +144,8 @@ python -m src.simulator compare --seeds 5 --profile up_peak --parking on --out-d
 
 ## Metrics of any output file
 
-Works on output files of other groups too:
+Works on output files of other groups too. The files in `tests/fixtures/external/` come from the
+[shared class repository](https://github.com/aviya1221/ASG_3OOP_Algortihms) that the assignment's Q&A points to:
 
 ```powershell
 python -m src.simulator metrics tests/fixtures/external/aviya_cohen/results/run.output.csv

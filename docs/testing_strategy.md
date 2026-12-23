@@ -57,7 +57,7 @@ python -m pytest tests -q --runslow --cov=src --cov-report=term-missing
 | Unit: generator, metrics, parking | Generator reproducibility, mix and profiles; metrics, percentiles and full-car links; the parking window and choice | `test_generator.py`, `test_metrics.py`, `test_parking.py` |
 | Integration | Simulator with allocator and routing policy: the event queue, assignment and boarding, full-car re-requests, rejected requests and responses, and the simulator's copy of each plan equal to the allocator's model after every event; the command lines (`python -m src.generator`, `python -m src.simulator`) | `test_simulator.py`, `test_generator_cli.py`, `test_simulator_cli.py`, `test_parking.py` |
 | System (full simulation, `slow`) | A whole `data/requests*.csv` through ETD, FCFS and SCAN; heavy random load; same seed gives the same file; compare over seeds | Tests marked `slow` in the files above |
-| Interoperability | Our readers accept every file in `tests/fixtures/external/`; our simulator serves every external request; external `output.csv` files give metrics and replay in the GUI | `test_external_fixtures.py` and the `external` tests in `test_simulator.py`, `test_baselines.py`, `test_metrics.py`, `test_simulator_cli.py`, `test_gui_model.py`, `test_gui_render.py` |
+| Interoperability | Our readers accept every file in `tests/fixtures/external/` (from the shared class repository of the assignment's Q&A, https://github.com/aviya1221/ASG_3OOP_Algortihms); our simulator serves every external request; external `output.csv` files give metrics and replay in the GUI | `test_external_fixtures.py` and the `external` tests in `test_simulator.py`, `test_baselines.py`, `test_metrics.py`, `test_simulator_cli.py`, `test_gui_model.py`, `test_gui_render.py` |
 | Output format (Task 10) | `output.csv` is chronological, the rows of one stop are together (DROPOFF first), it round-trips, the reader rejects a wrong header or invalid rows, the simulator's output (with re-requests) is a valid file; on real runs of `data/requests.csv` with ETD, FCFS and SCAN, every request row reappears with its values, every request is assigned, picked up and dropped off on one elevator (or linked to a re-request), every stop matches a real door opening, and write-then-read keeps every row (`docs/output_format.md`) | `test_io.py` (`write_output`, `read_output` tests), `test_simulator.py::test_output_with_a_reissued_request_is_a_valid_output_csv`, `test_output_format.py` |
 | GUI view model (pure, no pygame) | At every simulator event, car display floor and car count equal the simulator's snapshot; doors closed while moving; counterweight and pulley; keypad; final metrics; layout and zoom; replay of output files, conflicts and wrong files | `test_gui_model.py` |
 | GUI headless render | Every mode renders and saves screenshots; keys, buttons, zoom, scroll, follow, resize; missing sprites fall back to vector people; extreme configurations; the window fits the screen | `test_gui_render.py` |
@@ -81,7 +81,6 @@ Tests per file (`pytest --collect-only --runslow`, 2026-12-22; a parametrized te
 | `test_generator.py` | 29 | `test_simulator.py` | 38 |
 | `test_generator_cli.py` | 8 | `test_simulator_cli.py` | 11 |
 | `test_gui_model.py` | 56 | `test_gui_remote.py` | 5 |
-| **Total** | **513**, of which 73 `slow` (3 of them also `hardware`) | | |
 
 ## 4. Edge cases
 

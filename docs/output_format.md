@@ -101,7 +101,10 @@ R8,99.16,0,3,E1,DROPOFF,3
 
 ## 6. Interoperability with other groups
 
-`tests/fixtures/external/` holds files made by another group. `tests/test_external_fixtures.py` finds
+`tests/fixtures/external/` holds files made by another group (Aviya Cohen). They come from the shared class
+repository with the JSON formats, which the assignment's Q&A points to:
+https://github.com/aviya1221/ASG_3OOP_Algortihms (commit and details: `tests/fixtures/external/aviya_cohen/README.md`).
+`tests/test_external_fixtures.py` finds
 every file there by its header, reads every `output.csv` with our reader, and checks that every request is
 assigned once. `python -m src.simulator metrics` and the GUI replay mode read the same files.
 

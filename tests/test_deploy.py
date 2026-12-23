@@ -29,10 +29,13 @@ class Recorder:
 
 @pytest.fixture
 def board(monkeypatch, tmp_path):
-    """A filled-in secrets file and a recorded mpremote."""
+    """A filled-in secrets file and a recorded mpremote, which does not have to be installed."""
     secrets = tmp_path / "secrets.py"
     secrets.write_text('WIFI_SSID = "Test"\nWIFI_PASSWORD = "not-the-template"\n', encoding="utf-8")
     monkeypatch.setattr(deploy, "SECRETS", secrets)
+    find_spec = deploy.importlib.util.find_spec
+    monkeypatch.setattr(deploy.importlib.util, "find_spec",
+                        lambda name, *args: object() if name == "mpremote" else find_spec(name, *args))
     recorder = Recorder()
     monkeypatch.setattr(deploy.subprocess, "run", recorder)
     return recorder
