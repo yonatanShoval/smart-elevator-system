@@ -457,6 +457,23 @@ A slower board, or a heavier load, may need a longer `--timeout` (we used 120 s 
 | PC: `cannot connect to <IP>:5050` | Wrong IP, the PC on another network, or a network that isolates devices |
 | PC: `no Response ... within 5.0 s` | A slow board or a heavy load: a longer `--timeout` |
 
+## Conclusions (Task 12)
+
+Full results, the value of every seed, limitations and the commands to reproduce them:
+[docs/conclusions.md](docs/conclusions.md).
+
+Mean total time (call to arrival) in seconds, over 5 seeds, in the example building:
+
+| Profile | ETD | SCAN (LOOK) | FCFS | ETD won |
+|---|---|---|---|---|
+| `normal` | 73.21 | 78.72 | 225.00 | 4 of 5 seeds |
+| `up_peak` | 64.23 | 75.38 | 261.06 | 5 of 5 seeds |
+| `down_peak` | 70.01 | 73.72 | 257.68 | 4 of 5 seeds |
+
+- ETD has the lowest mean total time; SCAN has a lower p95 and maximum on `normal` and `down_peak`.
+- Idle parking made ETD 5.3% slower on `up_peak`, so it is off by default.
+- The ESP32 made the same decisions as the PC: under 0.4 s each on normal load, up to 4.3 s under heavy load.
+
 ## Assets and licenses
 
 People in the GUI are from [Kenney](https://www.kenney.nl) "Toon Characters 1", license CC0
